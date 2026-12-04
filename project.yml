@@ -41,8 +41,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: design.highgain.docktape
         PRODUCT_NAME: DockTape
-        MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "1.3.0"
+        CURRENT_PROJECT_VERSION: "10"
         INFOPLIST_KEY_CFBundleDisplayName: DockTape
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.utilities"
         GENERATE_INFOPLIST_FILE: YES
@@ -107,8 +107,8 @@ targets:
         PRODUCT_NAME: DockTapeCLI
         EXECUTABLE_NAME: hidock
         WRAPPER_EXTENSION: bundle
-        MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "1.3.0"
+        CURRENT_PROJECT_VERSION: "10"
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.10"
         MACOSX_DEPLOYMENT_TARGET: "14.0"

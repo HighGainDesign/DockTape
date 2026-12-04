@@ -1,5 +1,15 @@
 # DockTape changelog
 
+## 1.3.0
+
+- Opt-in shared libraries for iCloud Drive and custom folders such as Dropbox, with reviewable competing edits and recovery for interrupted file operations.
+- Speaker names, action checkboxes and templates retain independent edits across Macs; readable transcript and summary exports follow the selected content.
+- More responsive library loading with cancellation and retry while unrelated recordings remain available.
+- Recording selection and unsaved speaker names survive remote renames and moves.
+- Recognize an additional HiDock P1 Mini USB identity that earlier versions skipped.
+
+Known limitations: two-Mac Dropbox sync, cold-file loading, provider-created conflict versions, offline reconnection, some interrupted-operation scenarios and VoiceOver flows need further real-world verification. Recording-list durations remain estimates. Changing storage locations leaves existing files in place.
+
 ## 1.2.0
 
 - iCloud Drive storage by default, with local and custom-folder options and synced AI/device preferences.
