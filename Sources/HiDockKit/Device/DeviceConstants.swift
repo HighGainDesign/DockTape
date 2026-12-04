@@ -7,6 +7,7 @@ public enum DeviceConstants {
     // MARK: - Vendor IDs
     public static let vendorIDActions: UInt16 = 0x10D6
     public static let vendorIDHiDock: UInt16 = 0x388F
+    public static let vendorIDHiDockUSB: UInt16 = 0x3887
 
     // MARK: - Product IDs (Actions Semiconductor — older devices)
     // Mapping confirmed by kms254/hidock-mcp and nhblock/midock
@@ -22,6 +23,8 @@ public enum DeviceConstants {
     public static let pidHiDockH1E: UInt16 = 0x0103
     public static let pidHiDockP1v2: UInt16 = 0x0240
     public static let pidHiDockP1Miniv2: UInt16 = 0x0241
+    // Observed on a physical P1 Mini; same bulk transport as earlier devices.
+    public static let pidHiDockP1MiniUSB: UInt16 = 0x2041
 
     // MARK: - All known VID/PID pairs
     public static let allDeviceIDs: [(vendorID: UInt16, productID: UInt16)] = [
@@ -35,6 +38,7 @@ public enum DeviceConstants {
         (vendorIDHiDock, pidHiDockH1E),
         (vendorIDHiDock, pidHiDockP1v2),
         (vendorIDHiDock, pidHiDockP1Miniv2),
+        (vendorIDHiDockUSB, pidHiDockP1MiniUSB),
     ]
 }
 
@@ -54,7 +58,8 @@ public enum HiDockModel: String, Sendable, CaseIterable {
             return .p1
         case (DeviceConstants.vendorIDActions, DeviceConstants.pidP1Mini),
              (DeviceConstants.vendorIDHiDock, DeviceConstants.pidHiDockP1Mini),
-             (DeviceConstants.vendorIDHiDock, DeviceConstants.pidHiDockP1Miniv2):
+             (DeviceConstants.vendorIDHiDock, DeviceConstants.pidHiDockP1Miniv2),
+             (DeviceConstants.vendorIDHiDockUSB, DeviceConstants.pidHiDockP1MiniUSB):
             return .p1Mini
         case (DeviceConstants.vendorIDActions, DeviceConstants.pidH1),
              (DeviceConstants.vendorIDHiDock, DeviceConstants.pidHiDockH1):
