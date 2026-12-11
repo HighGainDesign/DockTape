@@ -4,34 +4,6 @@ import SwiftUI
 import HiDockKit
 import HiDockKitUSB
 
-// MARK: - AI Provider Configuration
-
-/// Reads AI provider settings from UserDefaults + Keychain.
-struct AIProviderConfig {
-    let providerName: String
-    let apiKey: String
-    let baseURL: String
-    let model: String
-
-    static func fromUserDefaults(_ defaults: UserDefaults = .standard) -> AIProviderConfig {
-        let name = defaults.string(forKey: "aiProvider") ?? "anthropic"
-        let key = KeychainHelper.read(service: KeychainHelper.aiService, account: name) ?? ""
-        let base = defaults.string(forKey: "aiCustomBaseURL") ?? "http://localhost:11434/v1"
-        let model: String
-        if name == "custom" {
-            model = defaults.string(forKey: "aiCustomModel") ?? ""
-        } else {
-            model = defaults.string(forKey: "aiModel") ?? "claude-sonnet-4-6"
-        }
-        return AIProviderConfig(providerName: name, apiKey: key, baseURL: base, model: model)
-    }
-
-    func makeProvider() -> (any LLMProvider)? {
-        if providerName != "custom" && apiKey.isEmpty { return nil }
-        return makeLLMProvider(name: providerName, apiKey: apiKey, baseURL: baseURL)
-    }
-}
-
 // MARK: - Sidebar & Detail Tab
 
 enum SidebarSelection: Hashable {
@@ -77,6 +49,8 @@ final class AppState {
         else { library.selectedFolder = nil }
         selectedView = view
     }
+    let summaryConnection = SummaryConnection()
+    var settingsTab = "general"
     var selectedDetailTab: DetailTab = .info
     var triggerRename: Bool = false
     var triggerCustomPrompt: Bool = false

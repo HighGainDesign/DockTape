@@ -378,6 +378,10 @@ struct RecordingListPane: View {
                 ext = "txt"
             case .srt:
                 content = TranscriptExporter.exportSRT(transcript: transcript)
+                guard !content.isEmpty else {
+                    state.errorMessage = "Subtitle export requires a transcript with timestamps."
+                    return
+                }
                 ext = "srt"
             case .jsonl:
                 let data = TranscriptExporter.exportJSONLines(transcript: transcript, recordingMetadata: rec)

@@ -40,9 +40,11 @@ struct TranscriptViewer: View {
             // Keep metadata readable when the detail pane is narrow.
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
-                    Label(DurationCalculator.formatDuration(transcript.totalDuration), systemImage: "clock")
+                    if transcript.segments.contains(where: \.hasTiming) {
+                        Label(DurationCalculator.formatDuration(transcript.totalDuration), systemImage: "clock")
+                    }
                     Label("\(transcript.segments.count) segments", systemImage: "text.alignleft")
-                    Label("\(transcript.speakerIDs.count) speakers", systemImage: "person.2")
+                    Label(transcript.speakerIDs.isEmpty ? "No speaker labels" : "\(transcript.speakerIDs.count) speakers", systemImage: "person.2")
                     if let lang = transcript.language {
                         Label(lang, systemImage: "globe")
                     }
@@ -278,8 +280,8 @@ struct TranscriptViewer: View {
 
 private func speakerColor(_ sid: String) -> Color {
     let colors: [Color] = [.blue, .green, .purple, .orange, .pink, .cyan]
-    let hash = abs(sid.utf8.reduce(0) { ($0 &* 31) &+ Int($1) })
-    return colors[hash % colors.count]
+    let hash = sid.utf8.reduce(UInt(0)) { ($0 &* 31) &+ UInt($1) }
+    return colors[Int(hash % UInt(colors.count))]
 }
 
 // MARK: - Segment Row
@@ -302,13 +304,13 @@ private struct SegmentRow: View {
                 .frame(width: 3)
                 .padding(.trailing, 8)
 
-            // Timestamp
-            Text(formatTime(segment.startTime))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(onSeek != nil ? Color.accentColor : Color.secondary)
-                .frame(width: 60, alignment: .trailing)
-
-            Spacer().frame(width: 12)
+            if segment.hasTiming {
+                Text(formatTime(segment.startTime))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(onSeek != nil ? Color.accentColor : Color.secondary)
+                    .frame(width: 60, alignment: .trailing)
+                Spacer().frame(width: 12)
+            }
 
             // Speaker label
             if let sid = segment.speakerID {
@@ -333,6 +335,7 @@ private struct SegmentRow: View {
         .background(isActive ? Color.accentColor.opacity(0.15) : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture {
+            guard segment.hasTiming else { return }
             onSeek?(segment.startTime)
         }
         .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -365,7 +368,7 @@ private struct SegmentRow: View {
 
         Divider()
 
-        if onSeek != nil {
+        if segment.hasTiming && onSeek != nil {
             Button("Play From Here") {
                 onSeek?(segment.startTime)
             }

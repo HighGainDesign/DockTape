@@ -98,6 +98,16 @@ final class TranscriptExporterTests: XCTestCase {
         XCTAssertTrue(text.contains("Q4 numbers"))
     }
 
+    func testTextOnlyTranscriptPreservesWordsWithoutInventingSubtitleTimes() {
+        let transcript = Transcript(recordingFilename: "memo.mp3", transcriptionModel: "hosted",
+                                    hasSpeakerLabels: false,
+                                    segments: [.init(startTime: 0, endTime: 0, text: "The meeting is over.")])
+        XCTAssertEqual(TranscriptExporter.exportPlainText(transcript: transcript), "The meeting is over.")
+        XCTAssertTrue(TranscriptExporter.exportMarkdown(transcript: transcript).contains("The meeting is over."))
+        XCTAssertFalse(TranscriptExporter.exportMarkdown(transcript: transcript).contains("`0:00`"))
+        XCTAssertTrue(TranscriptExporter.exportSRT(transcript: transcript).isEmpty)
+    }
+
     func testSRTExport() {
         let transcript = sampleTranscript()
         let srt = TranscriptExporter.exportSRT(transcript: transcript)

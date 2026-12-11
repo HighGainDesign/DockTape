@@ -9,23 +9,32 @@ struct SettingsView: View {
     @State private var showLocationChangedAlert = false
 
     var body: some View {
-        TabView {
+        TabView(selection: $state.settingsTab) {
             generalSettings
                 .tabItem { Label("General", systemImage: "gear") }
+                .tag("general")
 
-            AISettingsView()
+            SpeechSettingsView(isTranscribing: state.transcription.isTranscribing)
+                .tabItem { Label("Speech", systemImage: "waveform") }
+                .tag("speech")
+
+            AISettingsView(health: state.summaryConnection)
                 .tabItem { Label("AI", systemImage: "sparkles") }
+                .tag("ai")
 
             TemplateSettingsView(state: state)
                 .tabItem { Label("Templates", systemImage: "doc.plaintext") }
+                .tag("templates")
 
             if let device = state.device.model, let settings = device.settings {
                 deviceSettings(settings)
                     .tabItem { Label("Device", systemImage: "waveform") }
+                    .tag("device")
             }
 
             aboutView
                 .tabItem { Label("About", systemImage: "info.circle") }
+                .tag("about")
         }
         .frame(width: 450)
         .onAppear {
@@ -156,7 +165,7 @@ struct SettingsView: View {
             Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-            Text("Import HiDock recordings and transcribe and diarize on-device. Summaries use your chosen local or cloud provider.")
+            Text("Import HiDock recordings and transcribe on this Mac or with your chosen speech provider. Summaries use your chosen local or cloud provider.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)

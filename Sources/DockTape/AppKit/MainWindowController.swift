@@ -141,8 +141,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         case .summarize:
             let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
             item.label = "Summarize"
-            item.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Summarize")
-            item.toolTip = "Summarize with template"
+            updateSummarizeItem(item)
             item.isBordered = true
             item.menu = buildSummarizeMenu()
             item.showsIndicator = true
@@ -282,12 +281,41 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         return menu
     }
 
+    private var summaryWarning: String? {
+        let connection = appState.summaryConnection
+        switch connection.status {
+        case .failed(let reason): return reason
+        case .connected(let models):
+            guard let config = connection.configuration, config.providerName == "custom",
+                  !models.contains(config.model) else { return nil }
+            return "The selected summary model is missing from the server’s model list."
+        default: return nil
+        }
+    }
+
+    private func updateSummarizeItem(_ item: NSToolbarItem) {
+        let warning = summaryWarning
+        item.image = NSImage(systemSymbolName: warning == nil ? "sparkles" : "exclamationmark.triangle",
+                             accessibilityDescription: warning ?? "Summarize")
+        item.toolTip = warning ?? "Summarize with template"
+    }
+
+    @objc private func openSummarySettings(_ sender: Any?) {
+        appState.settingsTab = "ai"
+        showSettings(sender)
+    }
+
     /// Rebuild summarize menu contents on open — picks up user-created templates at runtime.
     private func populateSummarizeMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         // NSMenuToolbarItem uses the first entry as the pull-down title. Keep
         // a title entry so rebuilding the menu doesn't hide the first template.
         menu.addItem(NSMenuItem(title: "Summarize", action: nil, keyEquivalent: ""))
+        if summaryWarning != nil {
+            let item = menu.addItem(withTitle: "Open AI Settings…", action: #selector(openSummarySettings(_:)), keyEquivalent: "")
+            item.target = self
+            menu.addItem(.separator())
+        }
 
         let builtIn = TemplateStore.builtInDefaults
         if !builtIn.isEmpty {
@@ -409,6 +437,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                 _ = self.appState.device.selectedDeviceFiles.count
                 _ = self.appState.playback.isPlaying
                 _ = self.appState.playback.playingFile
+                _ = self.appState.summaryConnection.status
             } onChange: {
                 Task { @MainActor [weak self] in
                     if let self, self.appState.sharedLibrary.showsReview {
@@ -431,6 +460,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
 
         guard shouldBeDevice != isDeviceContext else {
+            if let item = window?.toolbar?.items.first(where: { $0.itemIdentifier == .summarize }) {
+                updateSummarizeItem(item)
+            }
             window?.toolbar?.validateVisibleItems()
             return
         }

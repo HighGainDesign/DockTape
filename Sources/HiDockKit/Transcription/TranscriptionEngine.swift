@@ -75,9 +75,10 @@ public enum TranscriptionPipeline {
 
         // Step 2: Diarize if engine provided (70–100%)
         let finalSegments: [Transcript.Segment]
-        let hasSpeakers: Bool
 
-        if let diarizer {
+        try Task.checkCancellation()
+        // Plain-text responses have no time range to align with local speaker turns.
+        if let diarizer, !segments.isEmpty, segments.allSatisfy(\.hasTiming) {
             let speakerSegments = try await diarizer.diarize(
                 audioURL: audioURL,
                 numSpeakers: numSpeakers,
@@ -87,10 +88,8 @@ public enum TranscriptionPipeline {
                 transcription: segments,
                 diarization: speakerSegments
             )
-            hasSpeakers = true
         } else {
             finalSegments = segments
-            hasSpeakers = false
         }
 
         onProgress?(1.0)
@@ -98,7 +97,7 @@ public enum TranscriptionPipeline {
         return Transcript(
             recordingFilename: recordingFilename,
             transcriptionModel: transcriber.modelIdentifier,
-            hasSpeakerLabels: hasSpeakers,
+            hasSpeakerLabels: finalSegments.contains { $0.speakerID != nil },
             segments: finalSegments,
             language: language
         )

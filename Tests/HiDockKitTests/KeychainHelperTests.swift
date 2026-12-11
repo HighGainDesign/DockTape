@@ -17,6 +17,7 @@ final class KeychainHelperTests: XCTestCase {
         try KeychainHelper.save(key: "sk-test-12345", service: service, account: "testkey")
         let read = KeychainHelper.read(service: service, account: "testkey")
         XCTAssertEqual(read, "sk-test-12345")
+        XCTAssertEqual(try KeychainHelper.read(service: service, account: "testkey", allowInteraction: false), read)
     }
 
     func testReadMissing() {
