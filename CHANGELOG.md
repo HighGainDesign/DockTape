@@ -1,5 +1,10 @@
 # DockTape changelog
 
+## 1.3.5
+
+- Check the configured summary server before summarizing, show connection problems and retry from the app.
+- Choose on-device transcription or send recordings to a custom speech server, OpenAI, OpenRouter, or Deepgram. Speaker labeling depends on the selected model and the timestamps it returns.
+
 ## 1.3.0
 
 - Opt-in shared libraries for iCloud Drive and custom folders such as Dropbox, with reviewable competing edits and recovery for interrupted file operations.

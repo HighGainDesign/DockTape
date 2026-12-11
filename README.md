@@ -2,7 +2,7 @@
 
 A native macOS app for managing recordings from your [HiDock](https://hidock.com) device.
 
-Import recordings, turn conversations into searchable transcripts, and create summaries. Transcription and speaker identification run on your Mac; optional summaries use your choice of cloud or local AI provider.
+Import recordings, turn conversations into searchable transcripts, and create summaries. Transcription and speaker identification run on your Mac by default. You can choose a speech server and configure a separate provider for summaries.
 
 ## Features
 
@@ -12,6 +12,14 @@ Import recordings, turn conversations into searchable transcripts, and create su
 - Organize recordings into folders, search your library, and merge recordings.
 - Store your library in iCloud Drive, locally, or in a folder you choose.
 - Export transcripts and summaries, including Markdown, plain text, and subtitles.
+
+## Speech and summary settings
+
+Transcription runs on this Mac by default. To use your own server, open **Settings → Speech**, choose **Custom OpenAI-compatible server**, and enter its API base URL (for example, `https://speech.example/v1`), model ID, and optional API key. DockTape shows the upload destination before you save. OpenAI, OpenRouter, and Deepgram also have presets. Configure speech separately on each Mac.
+
+For speaker labels, choose **Speech provider** when the model supports diarization, **This Mac · Sortformer** to match speakers against a timed transcript locally, or **Off**. If your server only accepts plain transcription JSON, choose **JSON text only**. You can read and search the resulting transcript. Subtitle export and click-to-seek require timestamps.
+
+**Settings → AI** configures summaries independently. DockTape checks the selected service before summarizing and offers a retry if the check fails. The check sends no audio or transcript.
 
 ## Download
 

@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let wc = MainWindowController(appState: appState)
         wc.showWindow(nil)
         mainWindowController = wc
+        NotificationCenter.default.addObserver(self, selector: #selector(summarySettingsChanged(_:)),
+                                               name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        appState.summaryConnection.check()
         Task { @MainActor in
             do {
                 try await appState.setup()
@@ -43,6 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         NSApp.activate()
+    }
+
+    @objc private nonisolated func summarySettingsChanged(_ notification: Notification) {
+        Task { @MainActor in appState.summaryConnection.check() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

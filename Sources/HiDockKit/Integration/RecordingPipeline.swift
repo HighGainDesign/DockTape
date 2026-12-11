@@ -40,13 +40,13 @@ public actor RecordingPipeline {
     /// Reuse the caller's actual stores; supplied engines are already prepared.
     public init(recordingStore: RecordingStore, transcriptStore: TranscriptStore,
                 shared: SharedLibraryCoordinator? = nil, transcriber: (any TranscriptionEngine)? = nil,
-                diarizer: (any DiarizationEngine)? = nil) {
+                diarizer: (any DiarizationEngine)? = nil, useDefaultDiarizer: Bool? = nil) {
         self.recordingStore = recordingStore
         self.transcriptStore = transcriptStore
         self.shared = shared
         self.transcriber = transcriber
         self.diarizer = diarizer
-        self.usesDefaultDiarizer = transcriber == nil
+        self.usesDefaultDiarizer = useDefaultDiarizer ?? (transcriber == nil)
     }
 
     /// The directory where recordings and transcripts are stored.
@@ -139,7 +139,7 @@ public actor RecordingPipeline {
             try await prepareModels()
             let mode = job?.recordingMode ?? meta.mode
             let transcript = try await TranscriptionPipeline.transcribe(audioURL: url, recordingFilename: filename,
-                transcriber: transcriber!, diarizer: mode == "Wip" ? nil : diarizer, numSpeakers: mode == "Wip" ? 1 : numSpeakers)
+                transcriber: engine(for: mode), diarizer: mode == "Wip" ? nil : diarizer, numSpeakers: mode == "Wip" ? 1 : numSpeakers)
             try Task.checkCancellation()
             try await transcriptStore.save(transcript, mp3Filename: filename, job: job)
             if let shared {
@@ -226,7 +226,7 @@ public actor RecordingPipeline {
                 let transcript = try await TranscriptionPipeline.transcribe(
                     audioURL: mp3URL,
                     recordingFilename: meta.filename,
-                    transcriber: transcriber!,
+                    transcriber: engine(for: meta.mode),
                     diarizer: skipDiarization ? nil : diarizer,
                     numSpeakers: skipDiarization ? 1 : numSpeakers
                 )
@@ -254,6 +254,14 @@ public actor RecordingPipeline {
         let txtURL = recordingStore.baseDirectory.appendingPathComponent("\(basename).txt")
         let plainText = TranscriptExporter.exportPlainText(transcript: transcript)
         try plainText.write(to: txtURL, atomically: true, encoding: .utf8)
+    }
+
+    /// Wip files are single-speaker memos, including when the hosted model supports speaker labels.
+    private func engine(for mode: String?) -> any TranscriptionEngine {
+        if mode == "Wip", let hosted = transcriber as? HostedSpeechEngine {
+            return hosted.withDiarizationDisabled()
+        }
+        return transcriber!
     }
 
     private func prepareModels() async throws {

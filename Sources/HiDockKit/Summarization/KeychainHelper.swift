@@ -2,6 +2,7 @@
 
 // Sources/HiDockKit/Summarization/KeychainHelper.swift
 import Foundation
+import LocalAuthentication
 import Security
 
 /// Minimal Keychain wrapper for storing API keys.
@@ -31,7 +32,11 @@ public enum KeychainHelper {
     }
 
     public static func read(service: String, account: String) -> String? {
-        let query: [String: Any] = [
+        try? read(service: service, account: account, allowInteraction: true)
+    }
+
+    static func read(service: String, account: String, allowInteraction: Bool) throws -> String? {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
@@ -39,9 +44,15 @@ public enum KeychainHelper {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
 
+        if !allowInteraction {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = context
+        }
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else { throw KeychainError.readFailed(status) }
         return String(data: data, encoding: .utf8)
     }
 
@@ -57,9 +68,13 @@ public enum KeychainHelper {
 
     public enum KeychainError: LocalizedError {
         case saveFailed(OSStatus)
+        case readFailed(OSStatus)
 
         public var errorDescription: String? {
             switch self {
+            case .readFailed(let status):
+                let reason = SecCopyErrorMessageString(status, nil) as String? ?? "Status \(status)"
+                return "Unable to read the saved API key. \(reason)"
             case .saveFailed(let status):
                 return "Keychain save failed with status \(status)"
             }

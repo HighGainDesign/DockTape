@@ -69,9 +69,9 @@ public enum TranscriptExporter {
             let speaker = seg.speakerID.flatMap { transcript.speakerNames[$0] ?? $0 } ?? "Unknown"
             let timestamp = formatTimestamp(seg.startTime)
 
-            if speaker != currentSpeaker {
+            if speaker != currentSpeaker && (seg.hasTiming || seg.speakerID != nil) {
                 if !lines.isEmpty { lines.append("") }
-                lines.append("[\(timestamp)] \(speaker):")
+                lines.append(seg.hasTiming ? "[\(timestamp)] \(speaker):" : "\(speaker):")
                 currentSpeaker = speaker
             }
 
@@ -84,7 +84,7 @@ public enum TranscriptExporter {
     /// Export as SRT subtitle format (useful for review/correction).
     public static func exportSRT(transcript: Transcript) -> String {
         var srt = ""
-        for (i, seg) in transcript.segments.enumerated() {
+        for (i, seg) in transcript.segments.filter(\.hasTiming).enumerated() {
             let speaker = seg.speakerID.flatMap { transcript.speakerNames[$0] ?? $0 }
             let prefix = speaker.map { "[\($0)] " } ?? ""
             srt += "\(i + 1)\n"
@@ -111,9 +111,9 @@ public enum TranscriptExporter {
             let speaker = seg.speakerID.flatMap { transcript.speakerNames[$0] ?? $0 } ?? "Unknown"
             let timestamp = formatTimestamp(seg.startTime)
 
-            if speaker != currentSpeaker {
+            if speaker != currentSpeaker && (seg.hasTiming || seg.speakerID != nil) {
                 if !lines.isEmpty { lines.append("") }
-                lines.append("**\(speaker)** `\(timestamp)`")
+                lines.append(seg.hasTiming ? "**\(speaker)** `\(timestamp)`" : "**\(speaker)**")
                 lines.append("")
                 currentSpeaker = speaker
             }

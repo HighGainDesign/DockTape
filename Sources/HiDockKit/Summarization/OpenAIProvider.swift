@@ -22,17 +22,27 @@ public struct OpenAIProvider: LLMProvider, Sendable {
         self.session = session
     }
 
-    /// Normalize the base URL: strip trailing /v1 or /v1/ if present, since we add /v1/ ourselves.
-    private var normalizedBaseURL: String {
-        var url = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if url.hasSuffix("/v1") {
-            url = String(url.dropLast(3))
+    /// The normalized API root is also the scope of a custom server's Keychain entry.
+    public static func apiRoot(_ baseURL: String) throws -> URL {
+        let text = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var parts = URLComponents(string: text, encodingInvalidCharacters: false),
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.port.map({ (1...65535).contains($0) }) ?? true else {
+            throw LLMError.apiError("Enter an HTTP or HTTPS base URL with a host and no credentials, query, or fragment.")
         }
+        parts.scheme = scheme
+        parts.host = host.lowercased()
+        while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
+        if !parts.percentEncodedPath.hasSuffix("/v1") { parts.percentEncodedPath += "/v1" }
+        guard let url = parts.url else { throw LLMError.apiError("Invalid base URL.") }
         return url
     }
 
     public func summarize(transcript: String, systemPrompt: String, model: String) async throws -> String {
-        var request = URLRequest(url: URL(string: "\(normalizedBaseURL)/v1/chat/completions")!)
+        let url = try Self.apiRoot(baseURL).appending(path: "chat/completions")
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 300  // 5 minutes — local models on long transcripts can be slow
         if !apiKey.isEmpty {
@@ -53,37 +63,17 @@ public struct OpenAIProvider: LLMProvider, Sendable {
     }
 
     public func verifyKey() async throws {
-        var request = URLRequest(url: URL(string: "\(normalizedBaseURL)/v1/models")!)
-        if !apiKey.isEmpty {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-            throw LLMError.apiError("Invalid API key")
-        }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let msg = (json?["error"] as? [String: Any])?["message"] as? String ?? "Verification failed"
-            throw LLMError.apiError(msg)
-        }
+        _ = try await listModels()
     }
 
-    /// Fetch available model IDs from the /v1/models endpoint.
+    /// Fetch available model IDs without sending a prompt or transcript.
     public func listModels() async throws -> [String] {
-        var request = URLRequest(url: URL(string: "\(normalizedBaseURL)/v1/models")!)
-        request.timeoutInterval = 10
+        let url = try Self.apiRoot(baseURL).appending(path: "models")
+        var request = URLRequest(url: url)
         if !apiKey.isEmpty {
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw LLMError.apiError("HTTP \(http.statusCode)")
-        }
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        guard let models = json["data"] as? [[String: Any]] else {
-            throw LLMError.invalidResponse
-        }
-        return models.compactMap { $0["id"] as? String }
+        return try await LLMConnectionProbe.models(request, session: session, key: apiKey)
     }
 
     public static func extractText(from data: Data) throws -> String {

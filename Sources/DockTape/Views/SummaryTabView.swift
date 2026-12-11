@@ -7,9 +7,6 @@ struct SummaryTabView: View {
     @Bindable var state: AppState
     let recording: RecordingMetadata
 
-    @AppStorage("aiProvider") private var providerName: String = "anthropic"
-    @AppStorage("aiModel") private var selectedModel: String = "claude-sonnet-4-6"
-
     @State private var summaryState = RecordingContentState<Summary>()
     @State private var summaryRetry = 0
     private var summary: Summary? { summaryState.content }
@@ -18,10 +15,6 @@ struct SummaryTabView: View {
     @State private var templates: [Template] = []
     @State private var showCustomPromptSheet = false
     @State private var customPromptText = ""
-    @State private var showAPIKeySetup = false
-
-    private let keychainService = KeychainHelper.aiService
-
     init(state: AppState, recording: RecordingMetadata) {
         self.state = state
         self.recording = recording
@@ -52,10 +45,20 @@ struct SummaryTabView: View {
                 }
             } else if let summary {
                 summaryContentView(summary)
-            } else if showAPIKeySetup {
-                apiKeySetupView
             } else {
                 noSummaryView
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            if let config = state.summaryConnection.configuration {
+                switch state.summaryConnection.status {
+                case .failed, .needsKey:
+                    connectionWarning(config)
+                case .connected(let models) where config.providerName == "custom" && !models.contains(config.model):
+                    connectionWarning(config)
+                default:
+                    EmptyView()
+                }
             }
         }
         .sheet(isPresented: $showCustomPromptSheet) {
@@ -365,44 +368,32 @@ struct SummaryTabView: View {
         }
     }
 
-    // MARK: - API Key Setup (inline)
-
-    private var apiKeySetupView: some View {
-        VStack(spacing: 16) {
-            Spacer()
-
-            Image(systemName: "key.fill")
-                .font(.system(size: 36))
-                .foregroundStyle(.secondary)
-
-            Text("API Key Required")
-                .font(.title3.weight(.medium))
-
-            Text("Configure an API key in Settings > AI to use summarization.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            Spacer()
+    private func connectionWarning(_ config: AIProviderConfig) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SummaryConnectionLabel(health: state.summaryConnection, config: config)
+            HStack {
+                Button("Retry") { state.summaryConnection.check(force: true) }
+                Button("Open AI Settings") { openAISettings() }
+            }
+            .controlSize(.small)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
     }
 
-    // MARK: - Actions
-
-    @AppStorage("aiCustomBaseURL") private var customBaseURL: String = "http://localhost:11434/v1"
-    @AppStorage("aiCustomModel") private var customModel: String = ""
+    private func openAISettings() {
+        state.settingsTab = "ai"
+        NSApp.sendAction(#selector(MainMenuActions.showSettings(_:)), to: nil, from: nil)
+    }
 
     private func handleSummarize() {
-        let apiKey = KeychainHelper.read(service: keychainService, account: providerName) ?? ""
-        if providerName != "custom" && apiKey.isEmpty {
-            showAPIKeySetup = true
+        let config = AIProviderConfig.fromUserDefaults()
+        guard let provider = config.makeProvider() else {
+            openAISettings()
             return
         }
-
-        guard let provider = makeLLMProvider(name: providerName, apiKey: apiKey, baseURL: customBaseURL) else { return }
-
-        let effectiveModel = providerName == "custom" ? customModel : selectedModel
+        let effectiveModel = config.model
 
         // Custom prompt mode (selectedTemplate is nil)
         if selectedTemplate == nil {

@@ -4,84 +4,55 @@ import SwiftUI
 import HiDockKit
 
 struct AISettingsView: View {
-    @AppStorage("aiProvider") private var providerName: String = "anthropic"
-    @AppStorage("aiModel") private var selectedModel: String = "claude-sonnet-4-6"
-    @AppStorage("aiCustomBaseURL") private var customBaseURL: String = "http://localhost:11434/v1"
-    @AppStorage("aiCustomModel") private var customModel: String = ""
-    @AppStorage("autoSummarize") private var autoSummarize: Bool = false
-    @AppStorage("autoSummarizeTemplate") private var autoSummarizeTemplate: String = "meeting"
+    let health: SummaryConnection
 
-    @State private var apiKey: String = ""
-    @State private var isVerifying: Bool = false
-    @State private var verifyResult: VerifyResult?
-    @State private var fetchedModels: [String] = []
-    @State private var isFetchingModels: Bool = false
+    @AppStorage("aiProvider") private var providerName = "anthropic"
+    @AppStorage("aiModel") private var selectedModel = "claude-sonnet-4-6"
+    @AppStorage("aiCustomBaseURL") private var customBaseURL = "http://localhost:11434/v1"
+    @AppStorage("aiCustomModel") private var customModel = ""
+    @AppStorage("autoSummarize") private var autoSummarize = false
+    @AppStorage("autoSummarizeTemplate") private var autoSummarizeTemplate = "meeting"
 
-    private let keychainService = KeychainHelper.aiService
-
-    enum VerifyResult {
-        case success
-        case failure(String)
+    private var config: AIProviderConfig {
+        .init(providerName: providerName, model: providerName == "custom" ? customModel : selectedModel,
+              customBaseURL: customBaseURL)
     }
 
     var body: some View {
         Form {
             Section("Provider") {
-                Picker("Provider", selection: $providerName) {
+                Picker("Provider", selection: Binding(get: { providerName }, set: { name in
+                    providerName = name
+                    if name != "custom", let provider = makeLLMProvider(name: name, apiKey: "") {
+                        selectedModel = provider.defaultModel
+                    }
+                })) {
                     Text("Anthropic").tag("anthropic")
                     Text("OpenAI").tag("openai")
                     Text("OpenRouter").tag("openrouter")
                     Divider()
                     Text("Custom (OpenAI-compatible)").tag("custom")
                 }
-                .onChange(of: providerName) { _, newValue in
-                    apiKey = KeychainHelper.read(
-                        service: keychainService,
-                        account: newValue
-                    ) ?? ""
-                    if newValue != "custom" {
-                        selectedModel = makeProvider(name: newValue, apiKey: "")?.defaultModel ?? ""
-                    }
-                    verifyResult = nil
-                }
 
                 if providerName == "custom" {
                     TextField("Base URL", text: $customBaseURL)
                         .textFieldStyle(.roundedBorder)
                         .help("e.g., http://localhost:11434/v1 for Ollama")
-                        .onChange(of: customBaseURL) { _, _ in fetchedModels = [] }
-
                     HStack {
-                        if fetchedModels.isEmpty {
-                            TextField("Model name", text: $customModel)
-                                .textFieldStyle(.roundedBorder)
-                        } else {
-                            Picker("Model", selection: $customModel) {
-                                if !fetchedModels.contains(customModel) && !customModel.isEmpty {
-                                    Text(customModel).tag(customModel)
-                                }
-                                ForEach(fetchedModels, id: \.self) { model in
-                                    Text(model).tag(model)
+                        TextField("Model name", text: $customModel)
+                            .textFieldStyle(.roundedBorder)
+                        if health.configuration == config, case let .connected(models) = health.status, !models.isEmpty {
+                            Menu("Choose Model") {
+                                ForEach(models, id: \.self) { model in
+                                    Button(model) { customModel = model }
                                 }
                             }
+                            .fixedSize()
                         }
-
-                        Button {
-                            fetchCustomModels()
-                        } label: {
-                            if isFetchingModels {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(isFetchingModels)
-                        .help("Fetch available models from server")
                     }
                 } else {
                     Picker("Model", selection: $selectedModel) {
-                        let provider = makeProvider(name: providerName, apiKey: "")
+                        let provider = makeLLMProvider(name: providerName, apiKey: "")
                         ForEach(provider?.availableModels ?? [], id: \.self) { model in
                             Text(model).tag(model)
                         }
@@ -90,44 +61,19 @@ struct AISettingsView: View {
             }
 
             Section(providerName == "custom" ? "API Key (optional)" : "API Key") {
-                SecureField("API Key", text: $apiKey)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { saveKey() }
+                SummaryKeyEditor(config: config, health: health)
+                    .id(config.keyAccount)
+            }
 
-                HStack {
-                    Button("Save Key") { saveKey() }
-                        .disabled(apiKey.isEmpty)
-
-                    Button("Verify") { verifyKey() }
-                        .disabled(isVerifying || (providerName != "custom" && apiKey.isEmpty))
-                        .help("Makes a small API call to verify the key works")
-
-                    if isVerifying {
-                        ProgressView().controlSize(.small)
-                    }
-
-                    Spacer()
-
-                    if let result = verifyResult {
-                        switch result {
-                        case .success:
-                            Label("Valid", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                                .font(.caption)
-                        case .failure(let msg):
-                            Label(msg, systemImage: "xmark.circle.fill")
-                                .foregroundStyle(.red)
-                                .font(.caption)
-                                .lineLimit(1)
-                        }
-                    }
-                }
+            Section("Connection on This Mac") {
+                SummaryConnectionLabel(health: health, config: config)
+                Button("Test Connection") { health.check(config, force: true) }
+                    .help("Check the server using the saved key. No prompt or transcript is sent.")
             }
 
             Section("Automation") {
                 Toggle("Auto-summarize after transcription", isOn: $autoSummarize)
-                    .disabled(providerName != "custom" && apiKey.isEmpty)
-
+                    .disabled(health.status == .needsKey)
                 if autoSummarize {
                     Picker("Default template", selection: $autoSummarizeTemplate) {
                         ForEach(TemplateStore.builtInDefaults) { t in
@@ -138,57 +84,87 @@ struct AISettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear {
-            apiKey = KeychainHelper.read(
-                service: keychainService,
-                account: providerName
-            ) ?? ""
-        }
+        .onChange(of: config, initial: true) { _, config in health.check(config) }
     }
+}
 
-    private func saveKey() {
-        try? KeychainHelper.save(
-            key: apiKey,
-            service: keychainService,
-            account: providerName
-        )
-        verifyResult = nil
-    }
+private struct SummaryKeyEditor: View {
+    let config: AIProviderConfig
+    let health: SummaryConnection
 
-    private func verifyKey() {
-        guard let provider = makeProvider(name: providerName, apiKey: apiKey) else { return }
-        isVerifying = true
-        verifyResult = nil
-        Task {
-            do {
-                try await provider.verifyKey()
-                verifyResult = .success
-            } catch {
-                verifyResult = .failure(error.localizedDescription)
+    @State private var apiKey = ""
+    @State private var savedKey = ""
+    @State private var hasLegacyKey = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        SecureField("API Key", text: $apiKey)
+            .textFieldStyle(.roundedBorder)
+            .onSubmit { if apiKey != savedKey { save(apiKey) } }
+            .onAppear {
+                savedKey = config.savedKey()
+                apiKey = savedKey
+                hasLegacyKey = config.providerName == "custom" && config.keyAccount != nil && savedKey.isEmpty
+                    && !(KeychainHelper.read(service: KeychainHelper.aiService, account: "custom") ?? "").isEmpty
             }
-            isVerifying = false
-        }
-    }
-
-    private func fetchCustomModels() {
-        isFetchingModels = true
-        Task {
-            defer { isFetchingModels = false }
-            do {
-                let provider = OpenAIProvider(apiKey: apiKey, baseURL: customBaseURL, name: "Custom")
-                let models = try await provider.listModels()
-                fetchedModels = models.sorted()
-                if customModel.isEmpty, let first = fetchedModels.first {
-                    customModel = first
+        Button("Save and Test Key") { save(apiKey) }
+            .disabled(config.keyAccount == nil || apiKey == savedKey)
+        if hasLegacyKey {
+            Button("Use Previous Key for This Server") {
+                if let legacy = KeychainHelper.read(service: KeychainHelper.aiService, account: "custom") {
+                    save(legacy)
                 }
-            } catch {
-                // Silently fail — user can still type manually
-                fetchedModels = []
             }
+            Text("Your previous custom key was saved without a server address. Assign it to \(config.baseURL) to use it here.")
+                .font(.caption)
         }
+        if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
     }
 
-    private func makeProvider(name: String, apiKey: String) -> (any LLMProvider)? {
-        makeLLMProvider(name: name, apiKey: apiKey, baseURL: customBaseURL)
+    private func save(_ key: String) {
+        guard let account = config.keyAccount, account == AIProviderConfig.fromUserDefaults().keyAccount else { return }
+        do {
+            try KeychainHelper.save(key: key, service: KeychainHelper.aiService, account: account)
+            savedKey = key
+            apiKey = key
+            hasLegacyKey = false
+            errorMessage = nil
+            health.check(force: true)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct SummaryConnectionLabel: View {
+    let health: SummaryConnection
+    let config: AIProviderConfig
+
+    var body: some View {
+        Group {
+            switch health.configuration == config ? health.status : .checking {
+            case .idle, .checking:
+                Label("Checking summary connection…", systemImage: "clock")
+            case .needsKey:
+                Label("Save an API key on this Mac to connect.", systemImage: "key")
+            case .connected(let models):
+                if config.providerName == "custom" && config.model.isEmpty {
+                    Label("Model list reached. Enter or choose a model.", systemImage: "list.bullet")
+                } else if config.providerName == "custom" && !models.contains(config.model) {
+                    Label("Model list reached. The server did not list \(config.model).", systemImage: "exclamationmark.triangle")
+                } else {
+                    Label(config.providerName == "openrouter" ? "API key accepted." : "Model list reached.",
+                          systemImage: "checkmark.circle")
+                }
+            case .failed(let message):
+                let destination = (try? OpenAIProvider.apiRoot(config.baseURL))?.host()
+                let title = destination.map { "Summary connection to \($0) failed." } ?? "Summary connection failed."
+                Label("\(title) \(message)", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
     }
 }

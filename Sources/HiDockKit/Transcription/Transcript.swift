@@ -81,6 +81,9 @@ extension Transcript {
             self.confidence = confidence
         }
 
+        /// A text-only provider response has no playback range.
+        public var hasTiming: Bool { endTime > startTime }
+
         /// Duration of this segment in seconds.
         public var duration: TimeInterval { endTime - startTime }
 

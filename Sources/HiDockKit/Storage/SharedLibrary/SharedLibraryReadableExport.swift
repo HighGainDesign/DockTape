@@ -76,7 +76,8 @@ public enum SharedLibraryReadableExport {
         for segment in transcript.segments {
             let speaker = segment.speakerID.map { transcript.speakerNames[$0] ?? $0 } ?? "Unknown"
             if speaker != previous { lines += ["## " + oneLine(speaker), ""]; previous = speaker }
-            lines += ["**[\(timestamp(segment.startTime))]** \(segment.text)", ""]
+            let prefix = segment.hasTiming ? "**[\(timestamp(segment.startTime))]** " : ""
+            lines += [prefix + segment.text, ""]
         }
         result[stem + ".transcript.md"] = Data(lines.joined(separator: "\n").utf8)
         result[stem + ".txt"] = Data(TranscriptExporter.exportPlainText(transcript: transcript).utf8)

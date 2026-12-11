@@ -39,11 +39,9 @@ public struct OpenRouterProvider: LLMProvider, Sendable {
     }
 
     public func verifyKey() async throws {
-        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/auth/key")!)
+        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/key")!)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw LLMError.apiError("Invalid OpenRouter API key")
-        }
+        let json = try await LLMConnectionProbe.get(request, session: session, key: apiKey)
+        guard json["data"] is [String: Any] else { throw LLMError.invalidResponse }
     }
 }

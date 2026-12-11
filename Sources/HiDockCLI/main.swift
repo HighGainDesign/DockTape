@@ -199,6 +199,9 @@ func runExport(args: [String], root: URL) async throws {
         output = TranscriptExporter.exportPlainText(transcript: transcript)
     case "srt":
         output = TranscriptExporter.exportSRT(transcript: transcript)
+        guard !output.isEmpty else {
+            throw CLIUsageError.message("Subtitle export requires a transcript with timestamps.")
+        }
     case "jsonl":
         let data = TranscriptExporter.exportJSONLines(transcript: transcript)
         output = String(data: data, encoding: .utf8) ?? ""
