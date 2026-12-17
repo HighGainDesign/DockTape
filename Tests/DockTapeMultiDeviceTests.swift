@@ -1,6 +1,6 @@
 // © 2026 High Gain Design. All rights reserved.
 
-import Foundation
+import AppKit
 import HiDockKit
 import HiDockKitUSB
 
@@ -16,8 +16,16 @@ extension DockTapeImportTests {
         private var request: JensenFrame?
         private var read: CheckedContinuation<Data, Error>?
 
-        init(_ serial: String) { self.serial = serial }
-        func open() async throws { openCount += 1 }
+        let openGate: ReadGate?
+
+        init(_ serial: String, openGate: ReadGate? = nil) {
+            self.serial = serial
+            self.openGate = openGate
+        }
+        func open() async throws {
+            openCount += 1
+            if let openGate { await openGate.wait() }
+        }
         func close() async {
             closeCount += 1
             read?.resume(throwing: TransportError.deviceNotFound)
@@ -53,7 +61,8 @@ extension DockTapeImportTests {
                             id: 11, locationID: 1, address: 1)
         let mini = Attachment(vendorID: DeviceConstants.vendorIDHiDockUSB, productID: DeviceConstants.pidHiDockP1MiniUSB,
                               id: 22, locationID: 2, address: 2)
-        let left = Recorder("synthetic-P1"), right = Recorder("synthetic-P1-Mini")
+        let openGate = ReadGate()
+        let left = Recorder("synthetic-P1", openGate: openGate), right = Recorder("synthetic-P1-Mini")
         let state = AppState(baseDirectory: root, makeTransport: { $0.id == p1.id ? left : right })
         try await state.library.setup()
         func require(_ condition: Bool, _ message: String) throws {
@@ -75,9 +84,34 @@ extension DockTapeImportTests {
         state.reconcileDevices([mini])
         try require(state.device === first && state.device.isConnected, "Unplugging an idle recorder must preserve the session")
         state.reconcileDevices([mini, p1])
+        state.selectDevice(mini)
+        first.model?.files = [FileEntry(filename: "synthetic.hda", size: 256)]
+        let controller = MainWindowController(appState: state)
+        guard let window = controller.window else { throw Failure(description: "Missing main window") }
+        defer { controller.close() }
+        window.orderBack(nil)
+        window.displayIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        window.setContentSize(NSSize(width: 1040, height: 610))
+        window.displayIfNeeded()
+        let chosenFrame = window.frame
+        try require(chosenFrame.height >= 610, "The main window must accept a normal user-selected height")
+
+        func checkWindow(_ phase: String) async throws {
+            // Let SwiftUI invalidate its hosting constraints and AppKit apply them.
+            try await Task.sleep(for: .milliseconds(150))
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            try require(window.frame.equalTo(chosenFrame), "Window changed during \(phase): \(chosenFrame) → \(window.frame)")
+        }
+
         state.selectDevice(p1)
+        try await awaitState { await openGate.waiting }
+        try await checkWindow("recorder handshake")
+        await openGate.release()
         try await awaitState { state.device.isConnected && !state.isConnecting }
         try require(state.activeDeviceID == p1.id && state.selectedView == .device, "Manual selection must open the requested recorder")
+        try await checkWindow("manual switch")
         let selected = state.device
         let file = FileEntry(filename: "unplug-during-import.hda", size: 256)
         let job = Task { await state.downloadFile(file, on: selected) }
@@ -87,6 +121,7 @@ extension DockTapeImportTests {
         state.reconcileDevices([mini])
         try await awaitState { state.device.isConnected && !state.isConnecting }
         await job.value
+        try await checkWindow("automatic failover")
         try require(state.activeDeviceID == mini.id && state.device.model?.serialNumber == "synthetic-P1-Mini",
                     "Removing the active recorder must open the attached peer without a second attach event")
         try require(await right.openCount == 2, "Peer was reopened exactly once")
@@ -96,6 +131,6 @@ extension DockTapeImportTests {
         state.reconcileDevices([])
         try await awaitState { await right.closeCount == 2 }
         try require(state.activeDeviceID == nil && state.selectedView == .allRecordings, "Last unplug clears the active recorder")
-        print("Multi-device session checks passed, including manual selection, inactive detach and unplug during a real import path.")
+        print("Multi-device session checks passed, including window geometry during connection, manual selection, inactive detach and unplug during a real import path.")
     }
 }

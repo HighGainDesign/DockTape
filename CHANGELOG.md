@@ -1,5 +1,9 @@
 # DockTape changelog
 
+## 1.4.1
+
+- Switching between connected recorders now keeps the main window at the size you chose, including while the next recorder connects.
+
 ## 1.4.0
 
 - See every attached HiDock in the sidebar and select which one to use. Unplugging the active recorder switches to another that is already connected.

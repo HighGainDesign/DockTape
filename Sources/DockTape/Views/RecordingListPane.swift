@@ -18,6 +18,8 @@ struct RecordingListPane: View {
                 recordingsContent
             case .device:
                 deviceContent
+                    // A compact connection indicator must not constrain the split view's window.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
