@@ -104,9 +104,10 @@ public actor SyncEngine {
             onProgress?(SyncProgress(phase: .downloading, currentFile: file.filename, fileIndex: i, totalFiles: totalFiles, bytesDownloaded: 0, bytesTotal: Int(file.size)))
 
             do {
-                let wasImported = await store.isDownloaded(filename: file.filename)
+                let wasImported = try await store.existingRecording(for: file) != nil
                 let hdaData = try await deviceManager.downloadFile(entry: file)
 
+                try Task.checkCancellation()
                 onProgress?(SyncProgress(phase: .converting, currentFile: file.filename, fileIndex: i, totalFiles: totalFiles, bytesDownloaded: Int(file.size), bytesTotal: Int(file.size)))
 
                 guard let meta = try await store.importRecording(hdaData: hdaData, entry: file) else {
@@ -121,6 +122,8 @@ public actor SyncEngine {
                     try await deviceManager.deleteFile(entry: file)
                     deleted.append(file.filename)
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 failed.append((file.filename, error.localizedDescription))
             }
@@ -138,11 +141,13 @@ public actor SyncEngine {
         deleteAfterDownload: Bool = false,
         onProgress: (@Sendable (SyncProgress) -> Void)? = nil
     ) async throws -> RecordingMetadata? {
+        let file = try await deviceManager.scopedEntry(file)
         if try await store.matchesVerifiedImport(file) { return nil }
         onProgress?(SyncProgress(phase: .downloading, currentFile: file.filename, fileIndex: 0, totalFiles: 1, bytesDownloaded: 0, bytesTotal: Int(file.size)))
 
         let hdaData = try await deviceManager.downloadFile(entry: file)
 
+        try Task.checkCancellation()
         onProgress?(SyncProgress(phase: .converting, currentFile: file.filename, fileIndex: 0, totalFiles: 1, bytesDownloaded: Int(file.size), bytesTotal: Int(file.size)))
 
         guard let meta = try await store.importRecording(hdaData: hdaData, entry: file) else { return nil }
@@ -160,7 +165,8 @@ public actor SyncEngine {
     /// Delete files from the device (bulk).
     public func deleteFromDevice(_ files: [FileEntry]) async throws -> [String] {
         var deleted: [String] = []
-        for file in files {
+        let selected = try await deviceManager.scopedEntries(files)
+        for file in selected {
             try await deviceManager.deleteFile(entry: file)
             deleted.append(file.filename)
         }

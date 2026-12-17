@@ -52,6 +52,7 @@ struct DockTapeImportTests {
         let manager = DeviceManager(device: model)
         let transport = Transport()
         await manager.connect(via: transport)
+        state.device.importSourceID = await manager.importSourceID
         state.device.model = model
         state.device.deviceManager = manager
         state.device.syncEngine = SyncEngine(deviceManager: manager, store: store)
@@ -157,7 +158,50 @@ struct DockTapeImportTests {
         let menu = MainMenu.build(appState: state)
         let deviceMenu = menu.items.compactMap(\.submenu).first { $0.title == "Device" }
         try expect(deviceMenu?.items.contains { $0.title == "Import All" } == true, "Batch import must have its visible menu label")
+        try await queuedToolbarDeleteChecks(state: state)
+        try await multiDeviceChecks(root: directory.appendingPathComponent("multi-device"))
         print("Actual AppState import checks passed: new, identical skip, corruption repair, location, status, playing-file invalidation, busy state, menu label, connected-device storage switching and late same-filename transcript isolation.")
+    }
+
+    @MainActor
+    static func queuedToolbarDeleteChecks(state: AppState) async throws {
+        let originalSession = state.device
+        let originalView = state.selectedView
+        defer {
+            state.device = originalSession
+            state.selectedView = originalView
+        }
+        let entry = FileEntry(filename: "same-name.hda", size: 128)
+        let source = DeviceState()
+        source.model = DeviceModel(id: "toolbar-source")
+        source.model?.files = [entry]
+        source.selectedDeviceFiles = [entry.filename]
+        source.isConnected = true
+
+        let replacement = DeviceState()
+        let model = DeviceModel(id: "toolbar-replacement")
+        model.files = [entry]
+        let transport = Transport()
+        let manager = DeviceManager(device: model)
+        await manager.connect(via: transport)
+        replacement.model = model
+        replacement.deviceManager = manager
+        replacement.selectedDeviceFiles = [entry.filename]
+        replacement.isConnected = true
+
+        state.device = source
+        state.selectedView = .device
+        let controller = MainWindowController(appState: state)
+        controller.deleteAction(nil)
+        // Switch on the same main-actor turn, before the queued action runs.
+        state.device = replacement
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !source.selectedDeviceFiles.isEmpty {
+            guard ContinuousClock.now < deadline else { throw Failure(description: "Queued toolbar action did not finish") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try expect(replacement.selectedDeviceFiles == [entry.filename], "A queued delete must keep the new recorder's selection")
+        try expect(await transport.sendCount == 0, "A queued delete must never send to the replacement recorder")
     }
 
     private static func expect(_ value: Bool, _ message: String) throws {

@@ -244,16 +244,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     @objc func importAction(_ sender: Any?) {
-        let files = appState.device.files.filter { appState.device.selectedDeviceFiles.contains($0.filename) }
-        Task { for file in files { await appState.downloadFile(file) } }
+        guard appState.selectedView == .device else { return }
+        let session = appState.device
+        let files = session.files.filter { session.selectedDeviceFiles.contains($0.filename) }
+        Task { for file in files { await appState.downloadFile(file, on: session) } }
     }
 
     @objc func deleteAction(_ sender: Any?) {
-        if isDeviceContext {
-            let files = appState.device.files.filter { appState.device.selectedDeviceFiles.contains($0.filename) }
+        if appState.selectedView == .device {
+            let session = appState.device
+            let files = session.files.filter { session.selectedDeviceFiles.contains($0.filename) }
             Task {
-                for file in files { await appState.deleteFromDevice(file) }
-                appState.device.selectedDeviceFiles.removeAll()
+                for file in files { await appState.deleteFromDevice(file, on: session) }
+                session.selectedDeviceFiles.subtract(files.map(\.filename))
             }
         } else {
             let selections = selectedLibraryRecordings.map { appState.library.recordingSelection($0) }
@@ -262,8 +265,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     @objc func refreshAction(_ sender: Any?) {
-        if isDeviceContext {
-            Task { await appState.device.refreshDevice() }
+        if appState.selectedView == .device {
+            refreshDevice(sender)
         } else {
             Task { await appState.refreshAll() }
         }
@@ -518,10 +521,10 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(MainMenuActions.showSharedLibraryReview(_:)): return appState.sharedLibrary.coordinator != nil
         case #selector(MainMenuActions.transcribe(_:)): return hasLibrarySelection
         case #selector(MainMenuActions.summarizeTemplate(_:)): return hasLibrarySelection
-        case #selector(MainMenuActions.importFromDevice(_:)): return hasDeviceSelection
+        case #selector(MainMenuActions.importFromDevice(_:)): return appState.selectedView == .device && hasDeviceSelection
         case #selector(MainMenuActions.rename(_:)): return hasSingleLibrarySelection
         case #selector(MainMenuActions.revealInFinder(_:)): return hasLibrarySelection
-        case #selector(MainMenuActions.deleteRecording(_:)): return hasLibrarySelection || hasDeviceSelection
+        case #selector(MainMenuActions.deleteRecording(_:)): return appState.selectedView == .device ? hasDeviceSelection : hasLibrarySelection
         case #selector(MainMenuActions.playPauseMenu(_:)):
             menuItem.title = appState.playback.isPlaying ? "Pause" : "Play"
             return isPlaying || hasSingleLibrarySelection
@@ -539,7 +542,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(MainMenuActions.mergeRecordings(_:)):
             return appState.library.selectedRecordings.count >= 2
         case #selector(MainMenuActions.syncAll(_:)):
-            return appState.device.isConnected && !appState.device.isSyncing
+            return appState.device.isConnected && !appState.device.isDeviceBusy
         case #selector(MainMenuActions.refreshDevice(_:)),
              #selector(MainMenuActions.deviceInfo(_:)):
             return appState.device.isConnected
@@ -617,7 +620,15 @@ extension MainWindowController: NSMenuItemValidation {
         }
     }
     @objc func resetSpeed(_ sender: Any?) { appState.playback.setRate(1.0) }
-    @objc func syncAll(_ sender: Any?) { Task { await appState.syncAll() } }
-    @objc func refreshDevice(_ sender: Any?) { Task { await appState.device.refreshDevice() } }
+    @objc func syncAll(_ sender: Any?) {
+        let session = appState.device
+        Task { await appState.syncAll(on: session) }
+    }
+
+    @objc func refreshDevice(_ sender: Any?) {
+        let session = appState.device
+        Task { await session.refreshDevice() }
+    }
+
     @objc func deviceInfo(_ sender: Any?) { appState.device.showDeviceInfo = true }
 }

@@ -53,11 +53,15 @@ public struct RecordingMetadata: Sendable, Identifiable {
     /// Display title: formatted date if the filename is still in device format, otherwise the user's chosen name.
     public var displayTitle: String {
         let basename = (filename as NSString).lastPathComponent
-        let parsed = FilenameParsing.parse(basename)
+        let stem = (basename as NSString).deletingPathExtension
+        // Preserve the same suffix users see on disk when recorder filenames collide.
+        let suffix = stem.range(of: #" \([1-9][0-9]*\)$"#, options: .regularExpression)
+        let originalStem = suffix.map { String(stem[..<$0.lowerBound]) } ?? stem
+        let parsed = FilenameParsing.parse(originalStem)
         if parsed.mode != .unknown, let date = parsed.date {
-            return Self.displayFormatter.string(from: date)
+            return Self.displayFormatter.string(from: date) + (suffix.map { String(stem[$0]) } ?? "")
         }
-        return (basename as NSString).deletingPathExtension
+        return stem
     }
 
     private static let displayFormatter: DateFormatter = {

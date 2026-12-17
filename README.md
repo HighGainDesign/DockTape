@@ -13,6 +13,14 @@ Import recordings, turn conversations into searchable transcripts, and create su
 - Store your library in iCloud Drive, locally, or in a folder you choose.
 - Export transcripts and summaries, including Markdown, plain text, and subtitles.
 
+## Using two recorders
+
+Connect both recorders and select either one under **Devices** in the sidebar. If they have the same model name, the USB location identifies each row. Unplug the selected recorder and DockTape connects to the next one automatically. An interrupted import can be retried when you reconnect its recorder.
+
+Recordings with the same filename on different recorders are imported separately. DockTape uses the recorder’s reported serial number to recognize it on future connections. If a recorder supplies no usable serial number, reconnecting it can create another copy. Recordings imported before 1.4 also lack a recorder ID and can be imported once more.
+
+In the CLI, run `hidock devices`, then use the current attachment ID with a command such as `hidock status --device ID`.
+
 ## Speech and summary settings
 
 Transcription runs on this Mac by default. To use your own server, open **Settings → Speech**, choose **Custom OpenAI-compatible server**, and enter its API base URL (for example, `https://speech.example/v1`), model ID, and optional API key. DockTape shows the upload destination before you save. OpenAI, OpenRouter, and Deepgram also have presets. Configure speech separately on each Mac.

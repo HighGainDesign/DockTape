@@ -18,6 +18,15 @@ final class RecordingStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: tmpDir)
     }
 
+    func testCollisionSuffixDistinguishesRecordingsWithTheSameDisplayDate() {
+        for stem in ["2026Mar30-172146-Rec00", "REC_20240315_143000"] {
+            let recording = RecordingMetadata(filename: stem + ".mp3", recordedAt: nil, mode: "Rec",
+                                             fileSizeBytes: 100, estimatedDuration: 1)
+            XCTAssertEqual(recording.retargeted(to: stem + " (2).mp3").displayTitle,
+                           recording.displayTitle + " (2)")
+        }
+    }
+
     func testLegacyMovesPreservePathMetadataAcrossRenameAndRestart() async throws {
         let original = Data("Synthetic original".utf8)
         try original.write(to: tmpDir.appendingPathComponent("Clip.mp3"))

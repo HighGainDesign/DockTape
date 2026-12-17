@@ -156,7 +156,14 @@ struct RecordingListPane: View {
     @ViewBuilder
     private var deviceContent: some View {
         let files = filteredDeviceFiles
-        if state.device.files.isEmpty {
+        if !state.device.isConnected {
+            if state.isConnecting {
+                ProgressView("Connecting to recorder…")
+            } else {
+                ContentUnavailableView("Recorder Unavailable", systemImage: "cable.connector.horizontal",
+                                       description: Text("Select a recorder in the sidebar to connect."))
+            }
+        } else if state.device.files.isEmpty {
             ContentUnavailableView {
                 Label("No Files on Device", systemImage: "tray")
             } description: {
@@ -167,49 +174,53 @@ struct RecordingListPane: View {
         } else if files.isEmpty {
             ContentUnavailableView.search(text: state.library.searchText)
         } else {
-            deviceFileList(files)
+            deviceFileList(files, on: state.device)
+                .id(ObjectIdentifier(state.device))
         }
     }
 
-    private func deviceFileList(_ files: [FileEntry]) -> some View {
-        VStack(spacing: 0) {
-            List(selection: $state.device.selectedDeviceFiles) {
+    private func deviceFileList(_ files: [FileEntry], on session: DeviceState) -> some View {
+        @Bindable var device = session
+        return VStack(spacing: 0) {
+            List(selection: $device.selectedDeviceFiles) {
                 ForEach(files) { file in
                     DeviceFileRow(
                         file: file,
-                        isDownloaded: state.library.isDownloaded(file.filename),
-                        isDownloading: state.device.downloadingFiles.contains(file.filename),
-                        isDeleting: state.device.deletingFiles.contains(file.filename)
+                        isDownloaded: state.isDownloaded(file, on: session),
+                        isDownloading: session.downloadingFiles.contains(file.filename),
+                        isDeleting: session.deletingFiles.contains(file.filename)
                     )
                     .tag(file.filename)
-                    .contextMenu { deviceFileContextMenu(for: file) }
+                    .contextMenu { deviceFileContextMenu(for: file, on: session) }
                 }
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
             .searchable(text: $state.library.searchText, prompt: "Search files")
         }
-        .navigationTitle(state.device.model.map { "HiDock \($0.model.rawValue)" } ?? "On Device")
-        .onChange(of: state.device.selectedDeviceFiles) { _, newValue in
+        .navigationTitle(session.model.map { "HiDock \($0.model.rawValue)" } ?? "On Device")
+        .onChange(of: session.selectedDeviceFiles) { _, newValue in
             if newValue.count == 1 {
-                state.device.selectedDeviceFile = newValue.first
+                session.selectedDeviceFile = newValue.first
             }
         }
         .onKeyPress(.return) {
-            guard !state.device.selectedDeviceFiles.isEmpty else { return .ignored }
+            let selected = session.files.filter { session.selectedDeviceFiles.contains($0.filename) }
+            guard !selected.isEmpty else { return .ignored }
             Task {
-                for file in selectedDeviceFiles {
-                    await state.downloadFile(file)
+                for file in selected {
+                    await state.downloadFile(file, on: session)
                 }
             }
             return .handled
         }
         .onKeyPress(.delete) {
-            guard !state.device.selectedDeviceFiles.isEmpty else { return .ignored }
+            let selected = session.files.filter { session.selectedDeviceFiles.contains($0.filename) }
+            guard !selected.isEmpty else { return .ignored }
             Task {
-                for file in selectedDeviceFiles {
-                    await state.deleteFromDevice(file)
+                for file in selected {
+                    await state.deleteFromDevice(file, on: session)
                 }
-                state.device.selectedDeviceFiles.removeAll()
+                session.selectedDeviceFiles.subtract(selected.map(\.filename))
             }
             return .handled
         }
@@ -335,15 +346,15 @@ struct RecordingListPane: View {
     }
 
     @ViewBuilder
-    private func deviceFileContextMenu(for file: FileEntry) -> some View {
+    private func deviceFileContextMenu(for file: FileEntry, on session: DeviceState) -> some View {
         Button {
-            Task { await state.downloadFile(file) }
+            Task { await state.downloadFile(file, on: session) }
         } label: {
             Label("Import", systemImage: "arrow.down.circle")
         }
         Divider()
         Button(role: .destructive) {
-            Task { await state.deleteFromDevice(file) }
+            Task { await state.deleteFromDevice(file, on: session) }
         } label: {
             Label("Delete from Device", systemImage: "trash")
         }
@@ -353,10 +364,6 @@ struct RecordingListPane: View {
 
     private var selectedRecordings: [RecordingMetadata] {
         state.library.recordings.filter { state.library.selectedRecordings.contains($0.filename) }
-    }
-
-    private var selectedDeviceFiles: [FileEntry] {
-        state.device.files.filter { state.device.selectedDeviceFiles.contains($0.filename) }
     }
 
     // MARK: - Export

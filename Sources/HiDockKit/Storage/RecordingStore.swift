@@ -317,6 +317,8 @@ public actor RecordingStore {
     /// Returns nil for identical audio. Different bytes repair the existing file
     /// atomically, with no retained backup/copy; sidecars stay available for review.
     public func importRecording(hdaData: Data, entry: FileEntry) async throws -> RecordingMetadata? {
+        let source = try SharedLibraryIdentity.normalized(entry.filename)
+        guard !source.contains("/") else { throw HiDockError.invalidFilename(entry.filename) }
         if shared == nil { try LegacyLibraryFileAccess.requireLegacyRoot(baseDirectory) }
         guard hdaData.count == Int(entry.size) else {
             throw HiDockError.transferFailed("The recording transfer was incomplete. Existing audio was left unchanged.")
@@ -334,8 +336,10 @@ public actor RecordingStore {
             return imported.changed ? allRecordings().first(where: { $0.filename == imported.outcome.filename }) : nil
         }
         let existing = try existingRecording(for: entry)
-        let filename = existing?.filename ?? entry.filename.replacingOccurrences(
-            of: ".hda", with: ".mp3", options: .caseInsensitive)
+        let defaultPath = (source as NSString).deletingPathExtension + ".mp3"
+        let filename = existing?.filename ?? Self.importFilename(defaultPath, sourceID: entry.sourceID) {
+            meta[$0] != nil || (try? requireAvailableRecordingPath($0)) == nil
+        }
         let key = metadataKey(for: filename)
         let previous = meta[key]
         let rawMD5 = Insecure.MD5.hash(data: hdaData).map { String(format: "%02x", $0) }.joined()
@@ -364,15 +368,25 @@ public actor RecordingStore {
             try requireAvailableRecordingPath(filename)
         }
         try Task.checkCancellation()
-        if !unchanged { try mp3Data.write(to: outputURL, options: .atomic) }
+        if existing == nil {
+            // Publish a complete file without replacing a path another importer
+            // claimed after our scan. A retry can then allocate the next name.
+            let staging = baseDirectory.appendingPathComponent(".import-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: staging) }
+            try mp3Data.write(to: staging, options: .withoutOverwriting)
+            try FileManager.default.moveItem(at: staging, to: outputURL)
+        } else if !unchanged {
+            try mp3Data.write(to: outputURL, options: .atomic)
+        }
 
-        let parsed = FilenameParsing.parse(key)
+        let parsed = FilenameParsing.parse(source)
         let mode = previous?.mode ?? (parsed.mode == .unknown ? nil : parsed.mode.rawValue)
         let recordedAt = previous?.recordedAt ?? existing?.recordedAt ?? parsed.date
             ?? (try? outputURL.resourceValues(forKeys: [.creationDateKey]))?.creationDate
         var updated = previous ?? RecordingMeta(mode: mode, deviceFilename: entry.filename, recordedAt: recordedAt)
         updated.mode = mode
         updated.deviceFilename = entry.filename
+        updated.sourceID = entry.sourceID
         updated.recordedAt = recordedAt
         updated.sourceMD5 = rawMD5 == reportedMD5 ? rawMD5 : nil
         updated.audioSHA256 = audioSHA256
@@ -400,7 +414,9 @@ public actor RecordingStore {
         let mp3Name = entry.filename.replacingOccurrences(of: ".hda", with: ".mp3", options: .caseInsensitive)
         let matches = allRecordings().filter { recording in
             let key = metadataKey(for: recording.filename)
-            return (recording.filename as NSString).lastPathComponent == mp3Name || meta[key]?.deviceFilename == entry.filename
+            guard meta[key]?.sourceID == entry.sourceID else { return false }
+            if let original = meta[key]?.deviceFilename { return original == entry.filename }
+            return entry.sourceID == nil && (recording.filename as NSString).lastPathComponent == mp3Name
         }
         let uniquePaths = Set(matches.map(\.filename))
         guard uniquePaths.count <= 1 else {
@@ -632,6 +648,7 @@ public actor RecordingStore {
     public struct RecordingMeta: Codable, Equatable, Sendable {
         public var mode: String?
         public var deviceFilename: String?
+        public var sourceID: String?
         public var mergedFrom: [String]?
         public var recordedAt: Date?
         /// Verified raw HDA fingerprint, only when it matched the device field.
@@ -804,6 +821,21 @@ public actor RecordingStore {
         })
     }
 
+    /// Imported names for device badges. Legacy metadata has no recorder attribution.
+    public func allImportedDeviceFilenamesBySource() -> [String: Set<String>] {
+        var result: [String: Set<String>] = [:]
+        for recording in allRecordings() {
+            guard let item = meta[metadataKey(for: recording.filename)],
+                  let source = item.sourceID, let filename = item.deviceFilename else { continue }
+            result[source, default: []].insert(filename)
+        }
+        return result
+    }
+
+    public func allImportedDeviceFilenames(sourceID: String) -> Set<String> {
+        allImportedDeviceFilenamesBySource()[sourceID] ?? []
+    }
+
     public func isImported(deviceFilename: String) -> Bool {
         let mp3Name = deviceFilename.hasSuffix(".hda")
             ? deviceFilename.replacingOccurrences(of: ".hda", with: ".mp3") : deviceFilename
@@ -836,10 +868,19 @@ public actor RecordingStore {
         try await saveLibraryMeta()
     }
 
+    /// Keep the recorder name when available. Each distinct source owns its own audio and sidecars.
+    static func importFilename(_ defaultPath: String, sourceID: String?, occupied: (String) -> Bool) -> String {
+        guard sourceID != nil, occupied(defaultPath) else { return defaultPath }
+        let stem = (defaultPath as NSString).deletingPathExtension
+        var suffix = 2
+        while occupied("\(stem) (\(suffix)).mp3") { suffix += 1 }
+        return "\(stem) (\(suffix)).mp3"
+    }
+
     /// Reject orphan sidecars too, before moving audio or replacing metadata.
     private func requireAvailableRecordingPath(_ filename: String) throws {
         let stem = (filename as NSString).deletingPathExtension
-        for name in [filename, stem + ".transcript.json", stem + ".summary.json", stem + ".txt"] {
+        for name in [filename] + SharedRecordingFiles.companions.map({ stem + $0 }) {
             let url = baseDirectory.appendingPathComponent(name)
             let placeholder = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
             if FileManager.default.fileExists(atPath: url.path) || FileManager.default.fileExists(atPath: placeholder.path) {

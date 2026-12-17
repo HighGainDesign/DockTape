@@ -71,6 +71,17 @@ public struct FileEntry: Sendable, Identifiable {
     public let version: UInt8
     public let md5: String
 
+    /// Assigned by DeviceManager when listing files on a live USB connection.
+    public private(set) var sourceID: String?
+    private(set) var connectionID: UUID?
+
+    func scoped(to sourceID: String, connectionID: UUID) -> Self {
+        var copy = self
+        copy.sourceID = sourceID
+        copy.connectionID = connectionID
+        return copy
+    }
+
     public init(filename: String, size: UInt32, version: UInt8 = 0, md5: String = "") {
         self.id = filename
         self.filename = filename

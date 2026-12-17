@@ -2,6 +2,12 @@
 
 import SwiftUI
 import HiDockKit
+import HiDockKitUSB
+
+private enum SidebarRow: Hashable {
+    case library(SidebarSelection)
+    case recorder(USBDeviceMonitor.USBDevice.ID)
+}
 
 struct SidebarView: View {
     @Bindable var state: AppState
@@ -13,7 +19,7 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            List(selection: Binding(get: { state.selectedView }, set: { state.selectSidebar($0) })) {
+            List(selection: sidebarSelection) {
                 Section(header: libraryHeader) {
                     Label {
                         HStack {
@@ -32,7 +38,7 @@ struct SidebarView: View {
                     } icon: {
                         Image(systemName: "folder")
                     }
-                    .tag(SidebarSelection.allRecordings)
+                    .tag(SidebarRow.library(.allRecordings))
                     .dropDestination(for: RecordingSelection.self) { selections, _ in
                         Task {
                             for selection in selections { await state.moveRecording(selection: selection, toFolder: nil) }
@@ -67,7 +73,7 @@ struct SidebarView: View {
                         } icon: {
                             Image(systemName: "folder")
                         }
-                        .tag(SidebarSelection.folder(folder))
+                        .tag(SidebarRow.library(.folder(folder)))
                         .contextMenu {
                             Button("Rename...") {
                                 renameText = folder
@@ -97,24 +103,11 @@ struct SidebarView: View {
                     .help("New Folder")
                 }
 
-                if state.device.isConnected, let device = state.device.model {
-                    Section("Device") {
-                        Label {
-                            HStack {
-                                Text("HiDock \(device.model.rawValue)")
-                                Spacer()
-                                Text("\(device.files.count)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.quaternary)
-                                    .clipShape(Capsule())
-                            }
-                        } icon: {
-                            Image(systemName: "waveform")
+                if !state.attachedDevices.isEmpty {
+                    Section("Devices") {
+                        ForEach(state.attachedDevices, id: \.id) { recorder in
+                            recorderRow(recorder)
                         }
-                        .tag(SidebarSelection.device)
                     }
                 }
             }
@@ -160,9 +153,55 @@ struct SidebarView: View {
         } message: {
             Text("Enter a name for the new folder.")
         }
-        .sheet(isPresented: $state.device.showDeviceInfo) {
-            NavigationStack {
-                DeviceInfoView(state: state)
+        .background {
+            DeviceInfoPresenter(state: state, session: state.device)
+                .id(ObjectIdentifier(state.device))
+        }
+    }
+
+    private func recorderRow(_ recorder: USBDeviceMonitor.USBDevice) -> some View {
+        let isActive = state.activeDeviceID == recorder.id
+        let sameModel = state.attachedDevices.filter { $0.model == recorder.model }
+        return Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sameModel.count > 1 ? recorder.displayLabel : "HiDock \(recorder.model.rawValue)")
+                if isActive {
+                    Group {
+                        if state.device.isConnected {
+                            Text("Active · \(state.device.files.count) files")
+                        } else {
+                            Text(state.isConnecting ? "Connecting…" : "Select to retry")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: isActive && state.device.isConnected ? "checkmark.circle.fill" : "waveform")
+        }
+        .tag(SidebarRow.recorder(recorder.id))
+        .disabled(!isActive && state.device.isDeviceBusy)
+    }
+
+    private var sidebarSelection: Binding<SidebarRow?> {
+        Binding {
+            if state.selectedView == .device {
+                // Keep a failed connection selectable so clicking it retries.
+                guard state.device.isConnected || state.isConnecting else { return nil }
+                return state.activeDeviceID.map(SidebarRow.recorder)
+            }
+            return .library(state.selectedView)
+        } set: { row in
+            switch row {
+            case .library(let view):
+                state.selectSidebar(view)
+            case .recorder(let id):
+                if let recorder = state.attachedDevices.first(where: { $0.id == id }) {
+                    state.selectDevice(recorder)
+                }
+            case nil:
+                break
             }
         }
     }
@@ -197,7 +236,8 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var deviceStatusBar: some View {
-        if state.device.isConnected, let device = state.device.model {
+        let session = state.device
+        if session.isConnected, let device = session.model {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Circle().fill(.green).frame(width: 8, height: 8)
@@ -206,7 +246,7 @@ struct SidebarView: View {
                         .font(.caption.weight(.medium))
                     Spacer()
                     Button {
-                        state.device.showDeviceInfo = true
+                        session.showDeviceInfo = true
                     } label: {
                         Image(systemName: "info.circle")
                             .font(.caption).foregroundStyle(.secondary)
@@ -255,10 +295,24 @@ struct SidebarView: View {
             HStack(spacing: 6) {
                 Circle().fill(.secondary.opacity(0.5)).frame(width: 8, height: 8)
                     .accessibilityLabel("Disconnected")
-                Text("No device connected").font(.caption).foregroundStyle(.secondary)
+                Text(state.attachedDevices.isEmpty ? "No device connected" : state.statusMessage)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
         }
     }
+}
 
+private struct DeviceInfoPresenter: View {
+    let state: AppState
+    @Bindable var session: DeviceState
+
+    var body: some View {
+        Color.clear
+            .sheet(isPresented: $session.showDeviceInfo) {
+                NavigationStack {
+                    DeviceInfoView(state: state, session: session)
+                }
+            }
+    }
 }

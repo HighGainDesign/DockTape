@@ -1,12 +1,33 @@
 // © 2026 High Gain Design. All rights reserved.
 
 import Foundation
+import CryptoKit
 
 /// High-level async API for communicating with a HiDock device.
 /// Wraps JensenTransport with parsed responses and state management.
 public actor DeviceManager {
     private var transport: JensenTransport?
     private let device: DeviceModel
+    private var connectionID = UUID()
+    private var serialSourceID: String?
+
+    /// A missing serial can identify imports only during this attachment.
+    public var importSourceID: String { serialSourceID ?? "connection-" + connectionID.uuidString }
+
+    func scopedEntry(_ entry: FileEntry) throws -> FileEntry {
+        _ = try requireTransport()
+        if let connection = entry.connectionID {
+            guard connection == connectionID, entry.sourceID == importSourceID else {
+                throw HiDockError.noDevice
+            }
+            return entry
+        }
+        return entry.scoped(to: importSourceID, connectionID: connectionID)
+    }
+
+    func scopedEntries(_ entries: [FileEntry]) throws -> [FileEntry] {
+        try entries.map(scopedEntry)
+    }
 
     public init(device: DeviceModel) {
         self.device = device
@@ -14,13 +35,19 @@ public actor DeviceManager {
 
     /// Connect to a device through the given transport.
     public func connect(via connection: any DeviceTransport) {
+        connectionID = UUID()
+        serialSourceID = nil
         self.transport = JensenTransport(connection: connection)
     }
 
     /// Disconnect from the device.
     public func disconnect() async {
-        await transport?.close()
+        let previous = transport
         transport = nil
+        connectionID = UUID()
+        serialSourceID = nil
+        await previous?.close()
+        guard transport == nil else { return }
         await MainActor.run { device.isConnected = false }
     }
 
@@ -28,8 +55,16 @@ public actor DeviceManager {
 
     /// Query device info and update the device model.
     public func queryDeviceInfo() async throws -> DeviceInfo {
-        let response = try await requireTransport().sendCommand(.deviceInfo)
+        let connection = try requireTransport()
+        let response = try await connection.sendCommand(.deviceInfo)
         let info = try JensenParsers.parseDeviceInfo(response.body)
+        let model = await device.model
+        guard transport === connection else { throw HiDockError.noDevice }
+        let serial = info.serialNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !serial.isEmpty && !serial.allSatisfy({ $0 == "0" }) {
+            let identity = model.rawValue + "\0" + serial
+            serialSourceID = "serial-" + SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
         await MainActor.run {
             device.firmwareVersion = info.firmwareVersion
             device.serialNumber = info.serialNumber
@@ -66,6 +101,7 @@ public actor DeviceManager {
         // First get file count to know expected body size
         let countResponse = try await transport.sendCommand(.fileCount)
         let count = try JensenParsers.parseFileCount(countResponse.body)
+        guard self.transport === transport else { throw HiDockError.noDevice }
 
         guard count > 0 else {
             await MainActor.run { device.files = [] }
@@ -74,7 +110,8 @@ public actor DeviceManager {
 
         // Request file list — response may be large (multi-packet)
         let response = try await transport.sendCommand(.fileList)
-        let files = try JensenParsers.parseFileList(response.body)
+        guard self.transport === transport else { throw HiDockError.noDevice }
+        let files = try scopedEntries(JensenParsers.parseFileList(response.body))
         await MainActor.run { device.files = files }
         return files
     }
@@ -110,6 +147,8 @@ public actor DeviceManager {
     /// Request a file transfer by filename. Returns the raw file data.
     /// Files are requested by name (not index) per the Jensen protocol.
     public func downloadFile(entry: FileEntry) async throws -> Data {
+        try Task.checkCancellation()
+        _ = try scopedEntry(entry)
         let transport = try requireTransport()
 
         await MainActor.run {
@@ -126,6 +165,7 @@ public actor DeviceManager {
             fileData.reserveCapacity(fileSize)
 
             // First response frame contains initial chunk of file data
+            try Task.checkCancellation()
             let response = try await transport.sendCommand(.transferFile, body: filenameBody)
             if response.body.count > 0 {
                 fileData.append(response.body)
@@ -162,6 +202,8 @@ public actor DeviceManager {
 
     /// Delete a file on the device by filename.
     public func deleteFile(entry: FileEntry) async throws {
+        try Task.checkCancellation()
+        _ = try scopedEntry(entry)
         let filenameBody = Data(entry.filename.utf8)
         let response = try await requireTransport().sendCommand(.deleteFile, body: filenameBody)
         try JensenParsers.parseCommandResult(response.body)

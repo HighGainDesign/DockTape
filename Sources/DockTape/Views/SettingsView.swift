@@ -27,7 +27,8 @@ struct SettingsView: View {
                 .tag("templates")
 
             if let device = state.device.model, let settings = device.settings {
-                deviceSettings(settings)
+                deviceSettings(settings, on: state.device)
+                    .id(ObjectIdentifier(state.device))
                     .tabItem { Label("Device", systemImage: "waveform") }
                     .tag("device")
             }
@@ -143,10 +144,10 @@ struct SettingsView: View {
             .font(.caption).foregroundStyle(.secondary)
     }
 
-    private func deviceSettings(_ settings: DeviceSettings) -> some View {
+    private func deviceSettings(_ settings: DeviceSettings, on session: DeviceState) -> some View {
         Form {
             DeviceSettingsSection(settings: settings) { updated in
-                Task { await state.updateDeviceSettings(updated) }
+                Task { await state.updateDeviceSettings(updated, on: session) }
             }
         }
         .formStyle(.grouped)

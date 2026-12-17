@@ -4,7 +4,8 @@ import SwiftUI
 import HiDockKit
 
 struct DeviceInfoView: View {
-    @Bindable var state: AppState
+    let state: AppState
+    let session: DeviceState
     @State private var showFormatConfirmation = false
     @State private var formatConfirmText = ""
     @Environment(\.dismiss) private var dismiss
@@ -12,7 +13,7 @@ struct DeviceInfoView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                if let device = state.device.model {
+                if let device = session.model {
                     deviceSection(device)
                     batterySection(device)
                     storageSection(device)
@@ -38,7 +39,7 @@ struct DeviceInfoView: View {
             }
             Button("Format", role: .destructive) {
                 if formatConfirmText == "ERASE" {
-                    Task { await state.formatCard() }
+                    Task { await state.formatCard(on: session) }
                 }
                 formatConfirmText = ""
             }
@@ -47,7 +48,7 @@ struct DeviceInfoView: View {
             Text("This will permanently erase all recordings on the device. This cannot be undone.\n\nType ERASE to confirm.")
         }
         .task {
-            await state.refreshDeviceTime()
+            await state.refreshDeviceTime(on: session)
         }
     }
 
@@ -141,7 +142,7 @@ struct DeviceInfoView: View {
                     }
                 }
                 Button("Sync Clock Now") {
-                    Task { await state.syncClock() }
+                    Task { await state.syncClock(on: session) }
                 }
             } else {
                 Text("Not available")
@@ -156,7 +157,7 @@ struct DeviceInfoView: View {
     private func settingsSection(_ device: DeviceModel) -> some View {
         if let settings = device.settings {
             DeviceSettingsSection(settings: settings) { updated in
-                Task { await state.updateDeviceSettings(updated) }
+                Task { await state.updateDeviceSettings(updated, on: session) }
             }
         } else {
             Section("Device Settings") {
@@ -183,7 +184,7 @@ struct DeviceInfoView: View {
                     formatConfirmText = ""
                     showFormatConfirmation = true
                 }
-                .disabled(state.device.isFormattingCard)
+                .disabled(session.isFormattingCard)
             }
         } header: {
             Label("Danger Zone", systemImage: "exclamationmark.triangle")
