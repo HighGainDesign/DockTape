@@ -1,7 +1,6 @@
 // © 2026 High Gain Design. All rights reserved.
 
 import Foundation
-import CLibUSB
 import IOKit
 import IOKit.usb
 import HiDockKit
@@ -19,18 +18,32 @@ private func ioKitRemoveCallback(refcon: UnsafeMutableRawPointer?, iterator: io_
     monitor.drainIterator(iterator, isConnect: false)
 }
 
-/// Monitors for HiDock USB device connections.
-/// Uses libusb for device scanning and IOKit for hotplug notifications.
+/// Enumerates and observes the same IOKit USB device services. An entry ID lasts
+/// for one attachment, even when another recorder later occupies the same port.
 public final class USBDeviceMonitor: @unchecked Sendable {
-    public struct USBDevice: Sendable {
+    public struct USBDevice: Identifiable, Hashable, Sendable {
+        public let id: UInt64
         public let vendorID: UInt16
         public let productID: UInt16
-        public let model: HiDockModel
+        public let locationID: UInt32
+        public let address: UInt8
+        public var model: HiDockModel { HiDockModel.from(vendorID: vendorID, productID: productID) }
+        public var displayLabel: String {
+            "\(model.rawValue) · USB \(String(format: "%08X", locationID))"
+        }
 
-        public init(vendorID: UInt16, productID: UInt16) {
+        public init(vendorID: UInt16, productID: UInt16, id: UInt64, locationID: UInt32, address: UInt8) {
             self.vendorID = vendorID
             self.productID = productID
-            self.model = HiDockModel.from(vendorID: vendorID, productID: productID)
+            self.id = id
+            self.locationID = locationID
+            self.address = address
+        }
+
+        /// A model-only descriptor for legacy callers. A connection using it
+        /// requires exactly one attached recorder with the requested VID/PID.
+        public init(vendorID: UInt16, productID: UInt16) {
+            self.init(vendorID: vendorID, productID: productID, id: 0, locationID: 0, address: 0)
         }
     }
 
@@ -38,124 +51,119 @@ public final class USBDeviceMonitor: @unchecked Sendable {
 
     private var notifyPort: IONotificationPortRef?
     private var iterators: [io_iterator_t] = []
+    private var attached: [USBDevice.ID: USBDevice] = [:]
     private var onConnect: DeviceCallback?
     private var onDisconnect: DeviceCallback?
     private let queue = DispatchQueue(label: "com.hidock.usb-monitor")
+    private let queueKey = DispatchSpecificKey<Bool>()
 
-    public init() {}
+    public init() {
+        queue.setSpecific(key: queueKey, value: true)
+    }
 
-    /// One-shot scan for connected HiDock devices using libusb.
+    /// A metadata-only snapshot. No interfaces are opened or claimed.
     public static func findConnectedDevices() -> [USBDevice] {
-        var ctx: OpaquePointer?
-        guard libusb_init(&ctx) == 0 else { return [] }
-        defer { libusb_exit(ctx) }
-
-        var deviceList: UnsafeMutablePointer<OpaquePointer?>?
-        let count = libusb_get_device_list(ctx, &deviceList)
-        guard count > 0, let list = deviceList else { return [] }
-        defer { libusb_free_device_list(list, 1) }
-
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &iterator)
+                == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(iterator) }
         var found: [USBDevice] = []
-        let knownIDs = Set(DeviceConstants.allDeviceIDs.map { "\($0.vendorID):\($0.productID)" })
-
-        for i in 0..<count {
-            guard let dev = list[Int(i)] else { continue }
-            var desc = libusb_device_descriptor()
-            guard libusb_get_device_descriptor(dev, &desc) == 0 else { continue }
-
-            let key = "\(desc.idVendor):\(desc.idProduct)"
-            if knownIDs.contains(key) {
-                found.append(USBDevice(vendorID: desc.idVendor, productID: desc.idProduct))
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            if let id = entryID(service), let recorder = device(service, id: id) {
+                found.append(recorder)
             }
         }
-
-        return found
+        return found.sorted { ($0.locationID, $0.id) < ($1.locationID, $1.id) }
     }
 
-    /// Start monitoring for HiDock device connections using IOKit notifications.
     public func start(onConnect: @escaping DeviceCallback, onDisconnect: @escaping DeviceCallback) {
-        self.onConnect = onConnect
-        self.onDisconnect = onDisconnect
-
-        notifyPort = IONotificationPortCreate(kIOMainPortDefault)
-        guard let notifyPort else { return }
-        IONotificationPortSetDispatchQueue(notifyPort, queue)
-
-        for (vid, pid) in DeviceConstants.allDeviceIDs {
-            registerMatching(vid: vid, pid: pid, notifyPort: notifyPort)
+        onQueue {
+            stopMonitoring()
+            guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+            self.onConnect = onConnect
+            self.onDisconnect = onDisconnect
+            notifyPort = port
+            IONotificationPortSetDispatchQueue(port, queue)
+            register(port, isConnect: false)
+            register(port, isConnect: true)
         }
     }
 
-    /// Stop monitoring.
-    public func stop() {
-        for iter in iterators {
-            IOObjectRelease(iter)
+    public func stop() { onQueue { stopMonitoring() } }
+
+    deinit { stop() }
+
+    private func onQueue(_ operation: () -> Void) {
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            operation()
+        } else {
+            queue.sync(execute: operation)
         }
-        iterators.removeAll()
+    }
+
+    private func stopMonitoring() {
         if let port = notifyPort {
             IONotificationPortDestroy(port)
             notifyPort = nil
         }
+        for iter in iterators { IOObjectRelease(iter) }
+        iterators.removeAll()
+        attached.removeAll()
+        onConnect = nil
+        onDisconnect = nil
     }
 
-    deinit { stop() }
-
-    // MARK: - Private
-
-    private func registerMatching(vid: UInt16, pid: UInt16, notifyPort: IONotificationPortRef) {
-        let matching = IOServiceMatching(kIOUSBDeviceClassName) as NSMutableDictionary
-        matching[kUSBVendorID] = vid
-        matching[kUSBProductID] = pid
-
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-
-        // Add notification
-        let matchingAdd = matching.mutableCopy() as! NSMutableDictionary
-        var addIter: io_iterator_t = 0
-        IOServiceAddMatchingNotification(
-            notifyPort,
-            kIOFirstMatchNotification,
-            matchingAdd,
-            ioKitMatchCallback,
-            selfPtr,
-            &addIter
+    private func register(_ port: IONotificationPortRef, isConnect: Bool) {
+        var iterator: io_iterator_t = 0
+        let callback: IOServiceMatchingCallback
+        if isConnect {
+            callback = ioKitMatchCallback
+        } else {
+            callback = ioKitRemoveCallback
+        }
+        let result = IOServiceAddMatchingNotification(
+            port,
+            isConnect ? kIOFirstMatchNotification : kIOTerminatedNotification,
+            IOServiceMatching("IOUSBHostDevice"),
+            callback,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &iterator
         )
-        drainIterator(addIter, isConnect: true)
-        iterators.append(addIter)
-
-        // Remove notification
-        let matchingRemove = matching.mutableCopy() as! NSMutableDictionary
-        var removeIter: io_iterator_t = 0
-        IOServiceAddMatchingNotification(
-            notifyPort,
-            kIOTerminatedNotification,
-            matchingRemove,
-            ioKitRemoveCallback,
-            selfPtr,
-            &removeIter
-        )
-        drainIterator(removeIter, isConnect: false)
-        iterators.append(removeIter)
+        guard result == KERN_SUCCESS else { return }
+        iterators.append(iterator)
+        drainIterator(iterator, isConnect: isConnect)
     }
 
     fileprivate func drainIterator(_ iterator: io_iterator_t, isConnect: Bool) {
         while case let service = IOIteratorNext(iterator), service != 0 {
-            let vid = getProperty(service: service, key: kUSBVendorID) ?? 0
-            let pid = getProperty(service: service, key: kUSBProductID) ?? 0
-            let device = USBDevice(vendorID: UInt16(vid), productID: UInt16(pid))
-            if isConnect {
-                onConnect?(device)
-            } else {
-                onDisconnect?(device)
+            defer { IOObjectRelease(service) }
+            guard let id = Self.entryID(service) else { continue }
+            if isConnect, let recorder = Self.device(service, id: id) {
+                attached[id] = recorder
+                onConnect?(recorder)
+            } else if !isConnect, let recorder = attached.removeValue(forKey: id) ?? Self.device(service, id: id) {
+                // Terminated services may no longer expose their USB properties.
+                onDisconnect?(recorder)
             }
-            IOObjectRelease(service)
         }
     }
 
-    private func getProperty(service: io_service_t, key: String) -> Int? {
-        guard let value = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0) else {
-            return nil
+    private static func entryID(_ service: io_service_t) -> UInt64? {
+        var id: UInt64 = 0
+        return IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS ? id : nil
+    }
+
+    private static func device(_ service: io_service_t, id: UInt64) -> USBDevice? {
+        func property(_ key: String) -> NSNumber? {
+            IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? NSNumber
         }
-        return (value.takeRetainedValue() as? NSNumber)?.intValue
+        guard let vid = property(kUSBVendorID)?.uint16Value,
+              let pid = property(kUSBProductID)?.uint16Value,
+              DeviceConstants.allDeviceIDs.contains(where: { $0.vendorID == vid && $0.productID == pid }),
+              let location = property("locationID")?.uint32Value,
+              let address = (property("USB Address") ?? property("kUSBAddress"))?.uint8Value else { return nil }
+        return USBDevice(vendorID: vid, productID: pid, id: id, locationID: location, address: address)
     }
 }

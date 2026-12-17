@@ -11,7 +11,7 @@ public enum DeviceProbe {
         print("=== HiDock Device Probe ===\n")
 
         // 1. Scan for connected devices
-        print("[1] Scanning for HiDock devices (via libusb)...")
+        print("[1] Scanning for HiDock devices...")
         let devices = USBDeviceMonitor.findConnectedDevices()
 
         if devices.isEmpty {
@@ -28,10 +28,13 @@ public enum DeviceProbe {
             print("    [\(i)] VID=0x\(String(format: "%04X", dev.vendorID)) PID=0x\(String(format: "%04X", dev.productID)) model=\(dev.model.rawValue)")
         }
 
-        let target = devices[0]
+        guard devices.count == 1, let target = devices.first else {
+            print("    Connect one recorder at a time to run the probe.")
+            return
+        }
         print("\n[2] Opening USB connection to \(target.model.rawValue) via libusb...")
 
-        let connection = USBConnection(vendorID: target.vendorID, productID: target.productID)
+        let connection = USBConnection(device: target)
         do {
             try await connection.open()
             print("    USB connection opened successfully!")

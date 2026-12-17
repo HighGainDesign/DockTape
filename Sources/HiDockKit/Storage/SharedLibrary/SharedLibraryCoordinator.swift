@@ -720,7 +720,8 @@ public actor SharedLibraryCoordinator {
     var matches: [SharedLibraryViewSnapshot] = []
     for view in views where view.state.kind == .recording {
       let metadata = try SharedRecordingMetadataAdapter.render(view)
-      if metadata.deviceFilename == source || (metadata.deviceFilename == nil && index.resolvedPaths[view.state.id] == defaultPath) {
+      guard metadata.sourceID == entry.sourceID else { continue }
+      if metadata.deviceFilename == source || (entry.sourceID == nil && metadata.deviceFilename == nil && index.resolvedPaths[view.state.id] == defaultPath) {
         matches.append(view)
       }
     }
@@ -750,17 +751,20 @@ public actor SharedLibraryCoordinator {
       }
       base = existing
     } else {
-      guard index.owners(of: defaultPath).isEmpty else { throw SharedLibraryOperationError.pathConflict(defaultPath) }
-      let stem = (defaultPath as NSString).deletingPathExtension
-      for suffix in [".mp3", ".transcript.json", ".summary.json", ".txt", ".transcript.md", ".summary.md"] {
-        let url = root.appendingPathComponent(stem + suffix)
-        let placeholder = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + ".icloud")
-        guard !FileManager.default.fileExists(atPath: url.path), !FileManager.default.fileExists(atPath: placeholder.path) else { throw SharedLibraryOperationError.pathConflict(stem + suffix) }
+      func occupied(_ path: String) -> Bool {
+        if !index.owners(of: path).isEmpty { return true }
+        let stem = (path as NSString).deletingPathExtension
+        return ([".mp3"] + SharedRecordingFiles.companions).contains { suffix in
+          let url = root.appendingPathComponent(stem + suffix)
+          let placeholder = root.appendingPathComponent("." + url.lastPathComponent + ".icloud")
+          return FileManager.default.fileExists(atPath: url.path) || FileManager.default.fileExists(atPath: placeholder.path)
+        }
       }
-      let id = try verifiedMD5.map { try SharedLibraryIdentity.deviceImport(filename: source, sourceMD5: $0) } ?? UUID()
+      filename = RecordingStore.importFilename(defaultPath, sourceID: entry.sourceID, occupied: occupied)
+      guard !occupied(filename) else { throw SharedLibraryOperationError.pathConflict(filename) }
+      let id = try verifiedMD5.map { try SharedLibraryIdentity.deviceImport(filename: source, sourceMD5: $0, sourceID: entry.sourceID) } ?? UUID()
       base = try await read(.init(id: id, kind: .recording))
       guard base.state.fields.isEmpty else { throw SharedLibraryOperationError.unfinishedOperation }
-      filename = defaultPath
     }
     let entity = SharedEntityIdentity(id: base.state.id, kind: .recording)
     let receipts = try operationReceipts(library: base.libraryID)
@@ -780,10 +784,11 @@ public actor SharedLibraryCoordinator {
     let priorHash: String?
     if case .text(let fingerprint)? = base.state.value(for: "audioFingerprint") { priorHash = fingerprint }
     else { priorHash = previous.audioSHA256 }
-    let parsed = FilenameParsing.parse(filename)
+    let parsed = FilenameParsing.parse(source)
     let mode = previous.mode ?? (parsed.mode == .unknown ? nil : parsed.mode.rawValue)
     let recordedAt = previous.recordedAt ?? parsed.date
     var metadata = previous
+    metadata.sourceID = entry.sourceID
     metadata.deviceFilename = source; metadata.sourceMD5 = verifiedMD5
     metadata.audioSHA256 = selected; metadata.mode = mode; metadata.recordedAt = recordedAt
     guard let old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(previous)) as? [String: Any],

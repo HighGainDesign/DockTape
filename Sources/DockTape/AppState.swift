@@ -80,7 +80,12 @@ final class AppState {
     }
 
     private let monitor = USBDeviceMonitor()
-    private var isConnecting: Bool = false
+    private(set) var attachedDevices: [USBDeviceMonitor.USBDevice] = []
+    private(set) var activeDeviceID: USBDeviceMonitor.USBDevice.ID?
+    private var connectionTask: Task<Void, Never>?
+    private var monitoring = false
+    private let makeTransport: (USBDeviceMonitor.USBDevice) -> any DeviceTransport
+    var isConnecting: Bool { activeDeviceID != nil && connectionTask != nil }
     private var pollingTask: Task<Void, Never>?
     private(set) var playbackTranscriptTask: Task<Void, Never>?
     private var playbackTranscriptRequestID = UUID()
@@ -88,9 +93,11 @@ final class AppState {
     private var librarySetupRequest = UUID()
 
     init(baseDirectory: URL? = nil,
+         makeTransport: @escaping (USBDeviceMonitor.USBDevice) -> any DeviceTransport = { USBConnection(device: $0) },
          sharedIdentity: @escaping @Sendable () async throws -> SharedLibraryWriterIdentity = { try await SharedWriterIdentityFactory().load() },
          sharedWitnessDirectory: URL? = nil,
          sharedTrash: @escaping @Sendable (URL) throws -> Void = { try SharedLibraryMaterializer.moveToTrash($0) }) {
+        self.makeTransport = makeTransport
         self.sharedLibrary = SharedLibraryState(identity: sharedIdentity, witnessDirectory: sharedWitnessDirectory, trash: sharedTrash)
         let defaults = UserDefaults.standard
 
@@ -442,18 +449,27 @@ final class AppState {
 
     // MARK: - Cross-cutting actions
 
-    func downloadFile(_ file: FileEntry) async {
+    func isDownloaded(_ file: FileEntry, on session: DeviceState) -> Bool {
+        guard let source = session.importSourceID else { return false }
+        return library.importedFilenamesBySource[source]?.contains(file.filename) == true
+    }
+
+    func downloadFile(_ file: FileEntry, on expected: DeviceState? = nil) async {
+        let session = expected ?? device
+        guard device === session else { return }
         guard requireWritableLibrary() else { return }
         do {
-            let wasImported = library.isDownloaded(file.filename)
+            let wasImported = isDownloaded(file, on: session)
             let importDirectory = library.store.baseDirectory
             statusMessage = "Checking \(file.filename)…"
-            let changed = try await device.downloadFile(file)
+            let changed = try await session.downloadFile(file)
+            guard device === session else { return }
             if let changed, library.store.baseDirectory == importDirectory,
                playback.playingFile == changed.filename {
                 playback.stop()
             }
             await library.refresh()
+            guard device === session else { return }
             if changed == nil {
                 statusMessage = "Already imported — audio matches \(file.filename)"
             } else if wasImported {
@@ -462,23 +478,28 @@ final class AppState {
                 statusMessage = "Imported \(file.filename)"
             }
         } catch {
+            guard device === session else { return }
             errorMessage = "Import failed: \(error.localizedDescription)"
         }
     }
 
-    func syncAll() async {
+    func syncAll(on expected: DeviceState? = nil) async {
+        let session = expected ?? device
+        guard device === session else { return }
         guard requireWritableLibrary() else { return }
         let importDirectory = library.store.baseDirectory
         syncProgress = 0
         do {
-            let result = try await device.syncAll(
+            let result = try await session.syncAll(
                 deleteAfterDownload: autoDeleteAfterDownload
             ) { [weak self] progress in
                 Task { @MainActor [weak self] in
+                    guard self?.device === session, session.isSyncing else { return }
                     self?.statusMessage = "Importing \(progress.currentFile) (\(progress.fileIndex + 1)/\(progress.totalFiles))..."
                     self?.syncProgress = progress.overallFraction
                 }
             }
+            guard device === session else { return }
             syncProgress = nil
             if library.store.baseDirectory == importDirectory, let filename = playback.playingFile,
                result.downloaded.contains(where: { $0.filename == filename }) {
@@ -486,6 +507,7 @@ final class AppState {
             }
             await library.refresh()
 
+            guard device === session else { return }
             if result.downloaded.isEmpty && result.failed.isEmpty {
                 statusMessage = "Already up to date"
             } else {
@@ -500,6 +522,7 @@ final class AppState {
                 }
             }
         } catch {
+            guard device === session else { return }
             syncProgress = nil
             errorMessage = "Sync failed: \(error.localizedDescription)"
             statusMessage = "Sync failed"
@@ -565,11 +588,15 @@ final class AppState {
         }
     }
 
-    func deleteFromDevice(_ file: FileEntry) async {
+    func deleteFromDevice(_ file: FileEntry, on expected: DeviceState? = nil) async {
+        let session = expected ?? device
+        guard device === session else { return }
         do {
-            try await device.deleteFromDevice(file)
+            try await session.deleteFromDevice(file)
+            guard device === session else { return }
             statusMessage = "Deleted \(file.filename) from device"
         } catch {
+            guard device === session else { return }
             errorMessage = "Delete failed: \(error.localizedDescription)"
         }
     }
@@ -986,102 +1013,117 @@ final class AppState {
     // MARK: - Device Monitoring
 
     func startMonitoring() {
-        monitor.start(
-            onConnect: { [weak self] usbDevice in
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(2))
-                    await self?.handleDeviceConnected(usbDevice)
-                }
-            },
-            onDisconnect: { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    await self?.handleDeviceDisconnected()
-                }
-            }
-        )
-        Task {
-            let devices = USBDeviceMonitor.findConnectedDevices()
-            if let first = devices.first {
-                await handleDeviceConnected(first)
-            }
+        guard !monitoring else { return }
+        monitoring = true
+        let changed: USBDeviceMonitor.DeviceCallback = { [weak self] _ in
+            Task { @MainActor in self?.rescanDevices() }
         }
+        monitor.start(onConnect: changed, onDisconnect: changed)
+        rescanDevices()
     }
 
     func stopMonitoring() {
+        monitoring = false
         monitor.stop()
+        reconcileDevices([])
     }
 
-    private func handleDeviceConnected(_ usbDevice: USBDeviceMonitor.USBDevice) async {
-        guard !device.isConnected && !isConnecting else { return }
-        isConnecting = true
-        defer { isConnecting = false }
+    private func rescanDevices() {
+        guard monitoring else { return }
+        reconcileDevices(USBDeviceMonitor.findConnectedDevices())
+    }
 
-        await device.cleanup()
-        statusMessage = "Connecting to \(usbDevice.model.rawValue)..."
+    func reconcileDevices(_ inventory: [USBDeviceMonitor.USBDevice]) {
+        attachedDevices = inventory.sorted { $0.id < $1.id }
+        if let activeDeviceID, attachedDevices.contains(where: { $0.id == activeDeviceID }) { return }
+        guard activeDeviceID != nil || !attachedDevices.isEmpty else { return }
+        switchDevice(to: attachedDevices.first)
+        if attachedDevices.isEmpty, selectedView == .device { selectSidebar(.allRecordings) }
+    }
 
-        let delays: [Duration] = [.zero, .seconds(2), .seconds(3)]
+    func selectDevice(_ attachment: USBDeviceMonitor.USBDevice) {
+        guard attachedDevices.contains(where: { $0.id == attachment.id }) else { return }
+        if activeDeviceID != attachment.id || (!isConnecting && !device.isConnected) {
+            guard !device.isDeviceBusy else { return }
+            switchDevice(to: attachment)
+        }
+        selectSidebar(.device)
+    }
+
+    private func switchDevice(to attachment: USBDeviceMonitor.USBDevice?) {
+        let previous = connectionTask
+        previous?.cancel()
+        stopPolling()
+        let retired = device
+        retired.cancelTransfer()
+        let session = DeviceState()
+        device = session
+        activeDeviceID = attachment?.id
+        syncProgress = nil
+        statusMessage = attachment.map { "Connecting to \($0.model.rawValue)…" } ?? "Device disconnected"
+        // Drain even a cancelled open/handshake before opening the next physical device.
+        connectionTask = Task { @MainActor in
+            await previous?.value
+            await retired.cleanup()
+            guard self.device === session, !Task.isCancelled else { return }
+            if let attachment { await connect(attachment, session: session) }
+            if self.device === session { connectionTask = nil }
+        }
+    }
+
+    private func connect(_ attachment: USBDeviceMonitor.USBDevice, session: DeviceState) async {
         var lastError: Error?
-
-        for (attempt, delay) in delays.enumerated() {
-            if attempt > 0 {
-                await device.cleanup()
-                statusMessage = "Retrying connection (attempt \(attempt + 1)/\(delays.count))..."
-                try? await Task.sleep(for: delay)
-            }
-
-            let model = DeviceModel(id: "\(usbDevice.vendorID):\(usbDevice.productID)", model: usbDevice.model)
-            device.model = model
-
+        for delay: Duration in [.zero, .seconds(2), .seconds(3)] {
             do {
-                let conn = USBConnection(vendorID: usbDevice.vendorID, productID: usbDevice.productID)
-                try await conn.open()
-                device.usbConnection = conn
-
-                let mgr = DeviceManager(device: model)
-                await mgr.connect(via: conn)
-                device.deviceManager = mgr
-                device.syncEngine = SyncEngine(deviceManager: mgr, store: library.store)
-
-                _ = try await mgr.queryDeviceInfo()
-                _ = try await mgr.queryBattery()
-                _ = try await mgr.queryCardInfo()
-                _ = try await mgr.queryFileList()
-                _ = try await mgr.querySettings()
-
-                device.isConnected = true
+                try await Task.sleep(for: delay)
+                try Task.checkCancellation()
+                let connection = makeTransport(attachment)
+                let model = DeviceModel(id: String(attachment.id), model: attachment.model)
+                let manager = DeviceManager(device: model)
+                try await connection.open()
+                await manager.connect(via: connection)
+                session.deviceManager = manager
+                try Task.checkCancellation()
+                _ = try await manager.queryDeviceInfo()
+                try Task.checkCancellation()
+                _ = try await manager.queryBattery()
+                try Task.checkCancellation()
+                _ = try await manager.queryCardInfo()
+                try Task.checkCancellation()
+                _ = try await manager.queryFileList()
+                try Task.checkCancellation()
+                _ = try await manager.querySettings()
+                session.importSourceID = await manager.importSourceID
+                try Task.checkCancellation()
+                session.model = model
+                session.syncEngine = SyncEngine(deviceManager: manager, store: library.store)
+                session.isConnected = true
                 statusMessage = "\(model.model.rawValue) connected"
-                errorMessage = nil
-
-                if autoSyncClock { try? await mgr.syncTime() }
-                startPolling()
+                if autoSyncClock { try? await manager.syncTime() }
+                guard device === session, !Task.isCancelled else { return }
+                startPolling(session)
                 return
             } catch {
+                await session.cleanup()
+                guard device === session, !Task.isCancelled else { return }
                 lastError = error
             }
         }
-
-        errorMessage = "Connection failed: \(lastError?.localizedDescription ?? "unknown error")"
-        statusMessage = "Connection failed"
-        await device.cleanup()
+        if let lastError {
+            errorMessage = "Connection failed: \(lastError.localizedDescription)"
+            statusMessage = "Connection failed"
+        }
     }
 
-    private func handleDeviceDisconnected() async {
-        stopPolling()
-        await device.cleanup()
-        statusMessage = "Device disconnected"
-        selectSidebar(.allRecordings)
-    }
-
-    // MARK: - Polling
-
-    private func startPolling() {
+    private func startPolling(_ session: DeviceState) {
         stopPolling()
         pollingTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
-                guard !Task.isCancelled, device.deviceManager != nil else { break }
-                guard !device.isSyncing, device.downloadingFiles.isEmpty, !device.isFormattingCard else { continue }
-                await device.refreshDevice()
+                guard !Task.isCancelled, device === session else { break }
+                guard !session.isDeviceBusy else { continue }
+                await session.refreshDevice()
+                guard !Task.isCancelled, device === session else { break }
                 await library.refresh()
             }
         }
@@ -1094,33 +1136,46 @@ final class AppState {
 
     // MARK: - Settings Actions
 
-    func syncClock() async {
+    func syncClock(on expected: DeviceState? = nil) async {
+        let session = expected ?? device
+        guard device === session else { return }
         do {
-            try await device.syncClock()
+            try await session.syncClock()
+            guard device === session else { return }
             statusMessage = "Clock synced"
         } catch {
+            guard device === session else { return }
             errorMessage = "Clock sync failed: \(error.localizedDescription)"
         }
     }
 
-    func formatCard() async {
+    func formatCard(on expected: DeviceState? = nil) async {
+        let session = expected ?? device
+        guard device === session else { return }
         do {
-            try await device.formatCard()
+            try await session.formatCard()
+            guard device === session else { return }
             statusMessage = "Card formatted"
         } catch {
+            guard device === session else { return }
             errorMessage = "Format failed: \(error.localizedDescription)"
         }
     }
 
-    func updateDeviceSettings(_ settings: DeviceSettings) async {
+    func updateDeviceSettings(_ settings: DeviceSettings, on expected: DeviceState? = nil) async {
+        let session = expected ?? device
+        guard device === session else { return }
         do {
-            try await device.updateSettings(settings)
+            try await session.updateSettings(settings)
         } catch {
+            guard device === session else { return }
             errorMessage = "Settings update failed: \(error.localizedDescription)"
         }
     }
 
-    func refreshDeviceTime() async {
-        await device.refreshDeviceTime()
+    func refreshDeviceTime(on expected: DeviceState? = nil) async {
+        let session = expected ?? device
+        guard device === session else { return }
+        await session.refreshDeviceTime()
     }
 }

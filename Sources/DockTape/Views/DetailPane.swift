@@ -367,6 +367,9 @@ struct DetailPane: View {
                 } description: {
                     Text("Select a file to see details.")
                 }
+            } else if !state.attachedDevices.isEmpty {
+                ContentUnavailableView("No Selection", systemImage: "doc",
+                                       description: Text("File details will appear after you connect and select a file."))
             } else {
                 ContentUnavailableView {
                     Label("Connect Your HiDock", systemImage: "cable.connector.horizontal")
@@ -378,7 +381,7 @@ struct DetailPane: View {
             deviceMultiSelect
         } else if let filename = state.device.selectedDeviceFile,
                   let file = state.device.files.first(where: { $0.filename == filename }) {
-            deviceFileDetail(file)
+            deviceFileDetail(file, on: state.device)
         } else {
             ContentUnavailableView {
                 Label("No Selection", systemImage: "doc")
@@ -405,7 +408,7 @@ struct DetailPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func deviceFileDetail(_ file: FileEntry) -> some View {
+    private func deviceFileDetail(_ file: FileEntry, on session: DeviceState) -> some View {
         let parsed = FilenameParsing.parse(file.filename)
         return Form {
             Section("File") {
@@ -423,7 +426,7 @@ struct DetailPane: View {
 
             Section("Status") {
                 LabeledContent("Imported") {
-                    if state.library.isDownloaded(file.filename) {
+                    if state.isDownloaded(file, on: session) {
                         Label("Yes", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                     } else {
@@ -434,11 +437,11 @@ struct DetailPane: View {
 
             Section {
                 Button {
-                    Task { await state.downloadFile(file) }
+                    Task { await state.downloadFile(file, on: session) }
                 } label: {
                     Label("Import", systemImage: "arrow.down.circle")
                 }
-                .disabled(state.device.downloadingFiles.contains(file.filename))
+                .disabled(session.isDeviceBusy)
             }
         }
         .formStyle(.grouped)

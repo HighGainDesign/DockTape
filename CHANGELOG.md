@@ -1,5 +1,11 @@
 # DockTape changelog
 
+## 1.4.0
+
+- See every attached HiDock in the sidebar and select which one to use. Unplugging the active recorder switches to another that is already connected.
+- Imports track the source recorder. Two recorders can reuse the same filename and keep separate copies in your library. Recordings imported before 1.4 have no recorder ID and may be imported once more.
+- Run `hidock devices` to list connected recorders. When several are attached, use `--device ID` to direct a command to one of them.
+
 ## 1.3.5
 
 - Check the configured summary server before summarizing, show connection problems and retry from the app.

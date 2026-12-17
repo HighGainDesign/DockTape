@@ -28,10 +28,14 @@ Task {
         let args = invocation.arguments
         let command = args.first ?? "help"
         switch command {
+        case "devices":
+            let devices = USBDeviceMonitor.findConnectedDevices()
+            if devices.isEmpty { print("No HiDock devices connected.") }
+            for device in devices { print("\(device.id)  \(device.displayLabel)") }
         case "status":
-            try await runStatus()
+            try await runStatus(deviceID: invocation.deviceID)
         case "sync":
-            try await runSync(args: Array(args.dropFirst()), root: invocation.root)
+            try await runSync(args: Array(args.dropFirst()), root: invocation.root, deviceID: invocation.deviceID)
         case "transcribe":
             try await runTranscribe(args: Array(args.dropFirst()), root: invocation.root)
         case "recordings":
@@ -41,12 +45,12 @@ Task {
         case "shared":
             try await runShared(args: Array(args.dropFirst()), root: invocation.root)
         case "settings":
-            try await runSettings(args: Array(args.dropFirst()))
+            try await runSettings(args: Array(args.dropFirst()), deviceID: invocation.deviceID)
         case "clock":
             if args.dropFirst().first == "sync" {
-                try await runClockSync()
+                try await runClockSync(deviceID: invocation.deviceID)
             } else {
-                try await runClockGet()
+                try await runClockGet(deviceID: invocation.deviceID)
             }
         case "help", "--help", "-h":
             printHelp()
@@ -64,8 +68,8 @@ RunLoop.main.run()
 
 // MARK: - Commands
 
-func runStatus() async throws {
-    let (manager, _) = try await connectDevice()
+func runStatus(deviceID: UInt64?) async throws {
+    let (manager, _) = try await connectDevice(id: deviceID)
     defer { Task { await manager.disconnect() } }
 
     let info = try await manager.queryDeviceInfo()
@@ -97,7 +101,7 @@ func runStatus() async throws {
     }
 }
 
-func runSync(args: [String], root: URL) async throws {
+func runSync(args: [String], root: URL, deviceID: UInt64?) async throws {
     let skipTranscribe = args.contains("--skip-transcribe")
     let deleteAfter = args.contains("--delete-after")
     let numSpeakers = parseIntFlag(args, flag: "--speakers")
@@ -105,8 +109,9 @@ func runSync(args: [String], root: URL) async throws {
     let session = try await RecordingLibrarySession.open(root: root)
     try await session.requireWritable()
     let pipeline = session.pipeline
-    let (manager, _) = try await connectDevice()
+    let (manager, _) = try await connectDevice(id: deviceID)
     defer { Task { await manager.disconnect() } }
+    _ = try? await manager.queryDeviceInfo()
     print("Storage: \(pipeline.storageDirectory.path)\n")
 
     if deleteAfter {
@@ -216,8 +221,8 @@ func runExport(args: [String], root: URL) async throws {
     print(output)
 }
 
-func runSettings(args: [String]) async throws {
-    let (manager, _) = try await connectDevice()
+func runSettings(args: [String], deviceID: UInt64?) async throws {
+    let (manager, _) = try await connectDevice(id: deviceID)
     defer { Task { await manager.disconnect() } }
 
     if args.first == "set", args.count >= 3 {
@@ -256,8 +261,8 @@ func runSettings(args: [String]) async throws {
     }
 }
 
-func runClockGet() async throws {
-    let (manager, _) = try await connectDevice()
+func runClockGet(deviceID: UInt64?) async throws {
+    let (manager, _) = try await connectDevice(id: deviceID)
     defer { Task { await manager.disconnect() } }
 
     let time = try await manager.queryTime()
@@ -267,8 +272,8 @@ func runClockGet() async throws {
     print("System time: \(formatter.string(from: Date()))")
 }
 
-func runClockSync() async throws {
-    let (manager, _) = try await connectDevice()
+func runClockSync(deviceID: UInt64?) async throws {
+    let (manager, _) = try await connectDevice(id: deviceID)
     defer { Task { await manager.disconnect() } }
 
     try await manager.syncTime()
@@ -298,16 +303,26 @@ func parseIntFlag(_ args: [String], flag: String) -> Int? {
     return Int(args[idx + 1])
 }
 
-func connectDevice() async throws -> (DeviceManager, USBDeviceMonitor.USBDevice) {
+func connectDevice(id: UInt64?) async throws -> (DeviceManager, USBDeviceMonitor.USBDevice) {
     let devices = USBDeviceMonitor.findConnectedDevices()
-    guard let target = devices.first else {
-        throw HiDockError.noDevice
+    let target: USBDeviceMonitor.USBDevice
+    if let id {
+        guard let selected = devices.first(where: { $0.id == id }) else {
+            throw CLIUsageError.message("Recorder \(id) is no longer connected. Run 'hidock devices' for current IDs.")
+        }
+        target = selected
+    } else {
+        guard let first = devices.first else { throw HiDockError.noDevice }
+        guard devices.count == 1 else {
+            throw CLIUsageError.message("Several recorders are connected. Run 'hidock devices', then pass --device ID.")
+        }
+        target = first
     }
 
-    let connection = USBConnection(vendorID: target.vendorID, productID: target.productID)
+    let connection = USBConnection(device: target)
     try await connection.open()
 
-    let device = await DeviceModel(id: target.model.rawValue, model: target.model)
+    let device = await DeviceModel(id: String(target.id), model: target.model)
     let manager = DeviceManager(device: device)
     await manager.connect(via: connection)
 
@@ -347,6 +362,7 @@ func printHelp() {
     hidock — HiDock device manager
 
     Commands:
+      devices                        List attached recorders and their selection IDs
       status                         Device info, battery, storage, files
       sync [--skip-transcribe]       Download new files + transcribe
            [--delete-after]          Delete from device after download
@@ -363,6 +379,7 @@ func printHelp() {
       clock sync                     Sync device clock to system time
       help                           Show this help
 
+    USB: Pass --device ID with status/sync/settings/clock when several recorders are attached.
     Library: --library PATH can be used with sync/transcribe/recordings/export/shared.
     Default: ~/Documents/HiDock Recordings/
     Shared libraries require the signed CLI supplied inside DockTape.app:

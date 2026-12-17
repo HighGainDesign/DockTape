@@ -79,8 +79,7 @@ final class LibraryState {
 
     func setup() async throws { _ = try await loadMetadata(initial: true) }
 
-    /// Set of device filenames that have been imported (from library.json).
-    var importedDeviceFilenames: Set<String> = []
+    private(set) var importedFilenamesBySource: [String: Set<String>] = [:]
 
     @discardableResult
     func refresh(afterMetadata: @escaping @MainActor () async -> Void = {}, onFailure: @MainActor (Error) -> Void = { _ in }) async -> Bool {
@@ -134,7 +133,7 @@ final class LibraryState {
         guard metadataRequest == request, !Task.isCancelled else { return }
         let catalog = await store.recordingCatalog()
         var entries = catalog.recordings
-        let imported = await store.allImportedDeviceFilenames()
+        let imported = await store.allImportedDeviceFilenamesBySource()
         let folderCatalog = await store.folderCatalog()
         let revisions = await store.contentRevisions()
         if sharedCoordinator != nil { try? await transcriptStore.loadAll(from: store) }
@@ -178,7 +177,7 @@ final class LibraryState {
                 }
             }
         }
-        importedDeviceFilenames = imported; folders = folderCatalog.names; folderReferences = folderCatalog.references
+        importedFilenamesBySource = imported; folders = folderCatalog.names; folderReferences = folderCatalog.references
         contentRevisions = revisions
         onCatalogChange?(folderMoves, catalog.isComplete)
         if sharedCoordinator != nil { await onSharedContent?() }
@@ -187,15 +186,6 @@ final class LibraryState {
     func contentID(for filename: String, fallbackRevision: UInt64) -> String {
         let revision = contentRevisions[filename] ?? "legacy-\(fallbackRevision)"
         return store.baseDirectory.appendingPathComponent(filename).absoluteString + "|" + revision
-    }
-
-    func isDownloaded(_ filename: String) -> Bool {
-        let mp3Name = filename.hasSuffix(".hda")
-            ? filename.replacingOccurrences(of: ".hda", with: ".mp3", options: .caseInsensitive)
-            : filename
-        if downloadedFilenames.contains(mp3Name) { return true }
-        // Check library.json for renamed recordings
-        return importedDeviceFilenames.contains(filename)
     }
 
     /// Recordings filtered by the currently selected folder.

@@ -16,7 +16,7 @@ public enum SharedLibraryIdentity {
 
     /// The caller must have verified this source MD5 against an actual transfer.
     /// Syntax checks cannot establish provenance of a checksum returned by USB.
-    public static func deviceImport(filename: String, sourceMD5: String) throws -> UUID {
+    public static func deviceImport(filename: String, sourceMD5: String, sourceID: String? = nil) throws -> UUID {
         let path = try normalized(filename)
         guard !path.contains("/") else { throw SharedLibraryIdentityError.invalidRelativePath }
         let fingerprint = sourceMD5.lowercased()
@@ -25,6 +25,7 @@ public enum SharedLibraryIdentity {
               fingerprint.contains(where: { $0 != "0" }) else {
             throw SharedLibraryIdentityError.invalidSourceFingerprint
         }
+        if let sourceID { return identifier("DockTape.device-import.v2\0" + sourceID + "\0" + path + "\0" + fingerprint) }
         return identifier("DockTape.device-import.v1\0" + path + "\0" + fingerprint)
     }
 

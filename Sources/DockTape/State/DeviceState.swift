@@ -2,7 +2,6 @@
 
 import SwiftUI
 import HiDockKit
-import HiDockKitUSB
 
 /// Device connection and file management state.
 @Observable
@@ -21,7 +20,9 @@ final class DeviceState {
 
     var deviceManager: DeviceManager?
     var syncEngine: SyncEngine?
-    var usbConnection: USBConnection?
+    var importSourceID: String?
+    private var cancelCurrentTransfer: (() -> Void)?
+    private var isChangingSettings = false
 
     var files: [FileEntry] {
         model?.files ?? []
@@ -29,7 +30,7 @@ final class DeviceState {
 
     /// Whether any device operation is in flight (download, delete, sync, format).
     var isDeviceBusy: Bool {
-        !downloadingFiles.isEmpty || !deletingFiles.isEmpty || isSyncing || isFormattingCard
+        !downloadingFiles.isEmpty || !deletingFiles.isEmpty || isSyncing || isFormattingCard || isChangingSettings
     }
 
     private func guardNotBusy() throws {
@@ -50,7 +51,7 @@ final class DeviceState {
         try guardNotBusy()
         downloadingFiles.insert(file.filename)
         defer { downloadingFiles.remove(file.filename) }
-        return try await engine.downloadFile(file)
+        return try await runTransfer { try await engine.downloadFile(file) }
     }
 
     func deleteFromDevice(_ file: FileEntry) async throws {
@@ -72,12 +73,25 @@ final class DeviceState {
         try guardNotBusy()
         isSyncing = true
         defer { isSyncing = false }
-        return try await engine.syncAll(deleteAfterDownload: deleteAfterDownload, onProgress: onProgress)
+        return try await runTransfer {
+            try await engine.syncAll(deleteAfterDownload: deleteAfterDownload, onProgress: onProgress)
+        }
     }
+
+    private func runTransfer<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let task = Task { try await work() }
+        cancelCurrentTransfer = { task.cancel() }
+        defer { cancelCurrentTransfer = nil }
+        return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+    }
+
+    func cancelTransfer() { cancelCurrentTransfer?() }
 
     func syncClock() async throws {
         guard let mgr = deviceManager else { return }
         try guardNotBusy()
+        isChangingSettings = true
+        defer { isChangingSettings = false }
         try await mgr.syncTime()
         _ = try? await mgr.queryTime()
     }
@@ -93,6 +107,8 @@ final class DeviceState {
     func updateSettings(_ settings: DeviceSettings) async throws {
         guard let mgr = deviceManager else { return }
         try guardNotBusy()
+        isChangingSettings = true
+        defer { isChangingSettings = false }
         try await mgr.updateSettings(settings)
     }
 
@@ -102,14 +118,13 @@ final class DeviceState {
     }
 
     func cleanup() async {
-        if let mgr = deviceManager {
-            await mgr.disconnect()
-        }
-        await usbConnection?.close()
+        cancelTransfer()
+        let manager = deviceManager
         deviceManager = nil
         syncEngine = nil
-        usbConnection = nil
+        importSourceID = nil
         model = nil
         isConnected = false
+        await manager?.disconnect()
     }
 }
